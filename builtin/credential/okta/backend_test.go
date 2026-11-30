@@ -223,6 +223,12 @@ func testLoginWrite(username, password, reason string, expectedTTL time.Duration
 				return fmt.Errorf("expected non-nil response")
 			}
 
+			// The UI reads "data" before "auth", so even an empty data object
+			// hides the token (https://github.com/hashicorp/vault/issues/32193).
+			if resp.Data != nil {
+				return fmt.Errorf("expected no data in the login response, got %v", resp.Data)
+			}
+
 			if resp.Auth != nil {
 				if !policyutil.EquivalentPolicies(resp.Auth.Policies, policies) {
 					return fmt.Errorf("policy mismatch expected %v but got %v", policies, resp.Auth.Policies)
