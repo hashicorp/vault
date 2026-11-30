@@ -165,24 +165,6 @@ func TestArchiveBoardReq_Run(t *testing.T) {
 			wantRequests: []wireRequest{read(boardID), hardDelete(boardID)},
 			wantRes:      boardRes(BoardActionDeleted),
 		},
-		"retry: HTTP 503 on the read then success": {
-			req:          &ArchiveBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
-			replies:      []serverReply{httpErr(503), ok(boardResponse), ok(archiveResponse)},
-			wantRequests: []wireRequest{read(boardID), read(boardID), archive(boardID)},
-			wantRes:      boardRes(BoardActionArchived),
-		},
-		"retry: HTTP 503 on archive_board then success": {
-			req:          &ArchiveBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
-			replies:      []serverReply{ok(boardResponse), httpErr(503), ok(archiveResponse)},
-			wantRequests: []wireRequest{read(boardID), archive(boardID), archive(boardID)},
-			wantRes:      boardRes(BoardActionArchived),
-		},
-		"retry: HTTP 503 on delete_board then success": {
-			req:          &ArchiveBoardReq{BoardID: boardID, HardDelete: true, retryDelay: time.Millisecond},
-			replies:      []serverReply{ok(boardResponse), httpErr(503), ok(deleteResponse)},
-			wantRequests: []wireRequest{read(boardID), hardDelete(boardID), hardDelete(boardID)},
-			wantRes:      boardRes(BoardActionDeleted),
-		},
 		"no retry: HTTP 401 on the read sends no mutation": {
 			req:          &ArchiveBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
 			replies:      []serverReply{httpErr(401)},
@@ -194,12 +176,6 @@ func TestArchiveBoardReq_Run(t *testing.T) {
 			replies:      []serverReply{ok(boardResponse), ok(archiveNotAllowedResp)},
 			wantRequests: []wireRequest{read(boardID), archive(boardID)},
 			wantErrMsg:   "archive_board mutation",
-		},
-		"no retry: HTTP 403 on delete_board is returned": {
-			req:          &ArchiveBoardReq{BoardID: boardID, HardDelete: true, retryDelay: time.Millisecond},
-			replies:      []serverReply{ok(boardResponse), httpErr(403)},
-			wantRequests: []wireRequest{read(boardID), hardDelete(boardID)},
-			wantErrMsg:   "delete_board mutation",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

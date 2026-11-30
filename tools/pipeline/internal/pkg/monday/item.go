@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 )
 
@@ -82,7 +81,7 @@ func getItem(ctx context.Context, client *graphql.Client, itemID string, retryDe
 		"itemId": graphql.ID(itemID),
 	}
 
-	err := retry.Do(
+	err := doWithRetry(ctx, idempotentPolicy, retryDelay,
 		func() error {
 			if err := client.Query(ctx, &query, vars); err != nil {
 				slog.Default().DebugContext(ctx, "items query failed",
@@ -92,12 +91,6 @@ func getItem(ctx context.Context, client *graphql.Client, itemID string, retryDe
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("items query: %w", err)

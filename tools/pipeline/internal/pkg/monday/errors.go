@@ -16,8 +16,9 @@ import (
 //   - HTTP 429 (rate-limited), 500, 502, 503, 504
 //   - Monday.com GraphQL complexity-budget exhaustion ("complexity" in the message)
 //
-// Use this policy only for idempotent read queries. For write mutations that
-// create data, use isCreateRetryableError instead to avoid double-creation.
+// Use this policy for idempotent reads and for idempotent writes (update,
+// delete, archive). For mutations that create data, use isCreateRetryableError
+// instead to avoid double-creation.
 func isRetryableError(err error) bool {
 	if err == nil {
 		return false
@@ -38,6 +39,12 @@ func isRetryableError(err error) bool {
 	}
 
 	// GraphQL application error (HTTP 200 + errors array).
+	return isComplexityError(err)
+}
+
+// isComplexityError reports whether err is a Monday.com complexity-budget
+// error. These arrive as GraphQL errors in an HTTP 200 response.
+func isComplexityError(err error) bool {
 	var gqlErrs graphql.Errors
 	if errors.As(err, &gqlErrs) {
 		for _, e := range gqlErrs {
@@ -45,9 +52,7 @@ func isRetryableError(err error) bool {
 				return true
 			}
 		}
-		return false
 	}
-
 	return false
 }
 
@@ -72,15 +77,5 @@ func isCreateRetryableError(err error) bool {
 	}
 
 	// GraphQL complexity error: returned before the mutation runs.
-	var gqlErrs graphql.Errors
-	if errors.As(err, &gqlErrs) {
-		for _, e := range gqlErrs {
-			if strings.Contains(strings.ToLower(e.Message), "complexity") {
-				return true
-			}
-		}
-		return false
-	}
-
-	return false
+	return isComplexityError(err)
 }

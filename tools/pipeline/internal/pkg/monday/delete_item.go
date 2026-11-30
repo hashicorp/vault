@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -72,9 +71,8 @@ type DeleteItemRes struct {
 // Run checks that the item matches the request and then deletes it. Deleting
 // an item also deletes its subitems.
 //
-// Transient errors are retried for up to 5 attempts. If a delete succeeds on
-// the server but the response is lost, the retry fails with an item-not-found
-// error even though the item is gone.
+// Transient errors are retried for up to 5 attempts. Monday.com accepts a
+// repeated delete of the same item, so a retry after a lost response succeeds.
 func (r *DeleteItemReq) Run(ctx context.Context, client *graphql.Client) (*DeleteItemRes, error) {
 	slog.Default().DebugContext(ctx, "Deleting Monday board item",
 		slog.String("board_id", r.BoardID),
@@ -150,7 +148,7 @@ func (r *DeleteItemReq) deleteItem(ctx context.Context, client *graphql.Client) 
 		"itemId": graphql.ID(r.ItemID),
 	}
 
-	err := retry.Do(
+	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
 		func() error {
 			if err := client.Mutate(ctx, &mutation, vars); err != nil {
 				slog.Default().DebugContext(ctx, "delete_item mutation failed",
@@ -160,12 +158,6 @@ func (r *DeleteItemReq) deleteItem(ctx context.Context, client *graphql.Client) 
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return fmt.Errorf("delete_item mutation: %w", err)

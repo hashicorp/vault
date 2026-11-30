@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -69,7 +68,7 @@ func (r *DuplicateBoardReq) Run(ctx context.Context, client *graphql.Client) (*D
 	}
 
 	var res *DuplicateBoardRes
-	err := retry.Do(
+	err := doWithRetry(ctx, createPolicy, r.retryDelay,
 		func() error {
 			if err := client.Mutate(ctx, &mutation, vars); err != nil {
 				slog.Default().DebugContext(ctx, "duplicate_board mutation failed",
@@ -83,12 +82,6 @@ func (r *DuplicateBoardReq) Run(ctx context.Context, client *graphql.Client) (*D
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("duplicate_board mutation: %w", err)

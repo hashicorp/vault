@@ -21,9 +21,9 @@ import (
 // TestCreateItemReq_Run verifies CreateItemReq.Run against a minimal httptest
 // server standing in for Monday.com. It validates that the expected GraphQL
 // mutation and variables are sent (including handling of optional group ID),
-// that successful responses map into CreateItemRes, that non-retryable errors
-// fail immediately after a single attempt, and that transient retryable errors
-// (rate limits and complexity limits only) retry up to the maximum attempts.
+// that successful responses map into CreateItemRes, and that non-retryable
+// errors fail immediately after a single attempt. Generic retry classification
+// is covered in retry_test.go.
 //
 // This test suite also directly validates the non-idempotency safety invariant:
 // 5xx gateway codes (500, 502, 503, 504) must NOT be retried for create_item
@@ -297,60 +297,6 @@ func TestCreateItemReq_Run(t *testing.T) {
 		require.Equal(t, int32(1), attempts.Load(), "expected non-retryable error to fail after 1 attempt")
 	})
 
-	t.Run("non-retryable HTTP 400 fails immediately without retrying", func(t *testing.T) {
-		t.Parallel()
-
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			attempts.Add(1)
-			w.WriteHeader(http.StatusBadRequest)
-		}))
-		t.Cleanup(srv.Close)
-
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
-		}
-
-		res, err := req.Run(context.Background(), client)
-		require.Nil(t, res)
-		require.Error(t, err)
-		require.ErrorContains(t, err, "create_item mutation")
-		require.Equal(t, int32(1), attempts.Load(), "expected HTTP 400 to fail after 1 attempt")
-	})
-
-	t.Run("retryable HTTP 429 recovers on subsequent attempt", func(t *testing.T) {
-		t.Parallel()
-
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			count := attempts.Add(1)
-			if count < 3 {
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":{"create_item":{"id":"987654","name":"New Item"}}}`))
-		}))
-		t.Cleanup(srv.Close)
-
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
-		}
-
-		res, err := req.Run(context.Background(), client)
-		require.NoError(t, err)
-		require.NotNil(t, res)
-		require.Equal(t, "987654", res.ItemID)
-		require.Equal(t, "New Item", res.ItemName)
-		require.Equal(t, int32(3), attempts.Load(), "expected 3 attempts before succeeding")
-	})
-
 	// HTTP 503 is included here to confirm that create_item uses the narrow
 	// isCreateRetryableError policy, not the broader isRetryableError.  A
 	// gateway error is not safe to retry for a non-idempotent mutation because
@@ -412,64 +358,6 @@ func TestCreateItemReq_Run(t *testing.T) {
 		require.ErrorContains(t, err, "create_item mutation")
 		// Exactly one attempt: 504 must not be retried for a create mutation.
 		require.Equal(t, int32(1), attempts.Load(), "expected HTTP 504 to fail after 1 attempt, not be retried")
-	})
-
-	// HTTP 429 is the one 4xx code that is safe to retry for create_item:
-	// Monday.com rejects the request before executing it, so no item is
-	// created.  Confirm that 429 still exhausts all retry attempts.
-	t.Run("HTTP 429 exhausts all 5 attempts and returns error", func(t *testing.T) {
-		t.Parallel()
-
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			attempts.Add(1)
-			w.WriteHeader(http.StatusTooManyRequests)
-		}))
-		t.Cleanup(srv.Close)
-
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
-		}
-
-		res, err := req.Run(context.Background(), client)
-		require.Nil(t, res)
-		require.Error(t, err)
-		require.ErrorContains(t, err, "create_item mutation")
-		// 429 is safe to retry for create mutations: Monday.com rejects before executing.
-		require.Equal(t, int32(5), attempts.Load(), "expected HTTP 429 to exhaust all 5 attempts")
-	})
-
-	t.Run("retryable GraphQL complexity error recovers on subsequent attempt", func(t *testing.T) {
-		t.Parallel()
-
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			count := attempts.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			if count == 1 {
-				_, _ = w.Write([]byte(`{"errors":[{"message":"Complexity budget exhausted, retry after 10 seconds"}]}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"data":{"create_item":{"id":"987654","name":"New Item"}}}`))
-		}))
-		t.Cleanup(srv.Close)
-
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
-		}
-
-		res, err := req.Run(context.Background(), client)
-		require.NoError(t, err)
-		require.NotNil(t, res)
-		require.Equal(t, "987654", res.ItemID)
-		require.Equal(t, "New Item", res.ItemName)
-		require.Equal(t, int32(2), attempts.Load(), "expected 2 attempts before succeeding")
 	})
 }
 
