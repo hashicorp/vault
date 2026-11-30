@@ -34,6 +34,7 @@ func newMondayCmd() *cobra.Command {
 		},
 	}
 
+	mondayCmd.AddCommand(newMondayArchiveBoardCmd())
 	mondayCmd.AddCommand(newMondayCreateBoardCmd())
 	mondayCmd.AddCommand(newMondayCreateSubitemCmd())
 	mondayCmd.AddCommand(newMondayDeleteItemCmd())
