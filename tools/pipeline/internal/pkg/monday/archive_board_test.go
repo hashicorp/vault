@@ -25,7 +25,7 @@ func TestArchiveBoardReq_Run(t *testing.T) {
 
 	const (
 		// The read query and mutations that Run() should be sending.
-		readBoardQuery       = `query ($boardId:ID!){boards(ids: [$boardId], state: all){id,name,state,items_count,updated_at,workspace{id,name}}}`
+		readBoardQuery       = `query ($boardId:ID!){boards(ids: [$boardId], state: all){id,name,state,board_kind,items_count,updated_at,workspace{id,name},columns{id,title,type,settings_str}}}`
 		archiveBoardMutation = `mutation ($boardId:ID!){archive_board(board_id: $boardId){id}}`
 		deleteBoardMutation  = `mutation ($boardId:ID!){delete_board(board_id: $boardId){id}}`
 
