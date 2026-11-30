@@ -107,7 +107,7 @@ export default class ClusterRoute extends Route {
       }
       return this.version.fetchFeatures();
     } else {
-      return reject({ httpStatus: 404, path: params.cluster_name });
+      return reject({ status: 404, path: params.cluster_name });
     }
   }
 
@@ -241,7 +241,7 @@ export default class ClusterRoute extends Route {
   }
 
   error = (e) => {
-    if (e.httpStatus === 503 && e.errors[0] === 'Vault is sealed') {
+    if (e.status === 503 && e.errors?.[0] === 'Vault is sealed') {
       this.refresh();
     }
     return true;

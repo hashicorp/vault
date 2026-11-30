@@ -376,7 +376,7 @@ export default Route.extend({
   async databaseListError(error) {
     const { message, status, response } = await this.api.parseError(error);
     if (response?.isControlGroupError) return response;
-    return Object.assign(new Error(message), { httpStatus: status, errors: [message] });
+    return Object.assign(new Error(message), { status, errors: [message] });
   },
 
   // Database roles are either static or dynamic, both are listed together and each is marked with its type.
@@ -761,7 +761,7 @@ export default Route.extend({
     error(error, transition) {
       const secret = this.secretParam();
       const backend = getEnginePathParam(this);
-      const is404 = error.httpStatus === 404;
+      const is404 = error.status === 404;
       /* eslint-disable-next-line ember/no-controller-access-in-routes */
       const hasModel = this.controllerFor(this.routeName).hasModel;
 

@@ -22,7 +22,7 @@ export default class ClusterSettingsAuthConfigureRoute extends Route {
       .responseObjectToArray(data as Record<string, object>, 'path')
       .map((m) => new AuthMethodResource(m, this))
       .find((m) => m.id === path);
-    if (!method) throw { httpStatus: 404, path };
+    if (!method) throw { status: 404, path };
     return {
       methodOptions: method,
       method,

@@ -84,7 +84,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
     // AWS has two configuration endpoints root and lease, as well as a separate endpoint for the issuer.
     const handleError = async (e: Error) => {
       const error = await this.parseApiError(e);
-      if (error.httpStatus === 404) {
+      if (error.status === 404) {
         // a 404 error is thrown when the lease config hasn't been set yet.
         return undefined;
       }
@@ -126,7 +126,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
       }
     } catch (e) {
       const error = await this.parseApiError(e as Error);
-      if (error.httpStatus === 404) {
+      if (error.status === 404) {
         // a 404 error is thrown when Azure's config hasn't been set yet.
         return;
       }
@@ -146,7 +146,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
       }
     } catch (e) {
       const error = await this.parseApiError(e as Error);
-      if (error.httpStatus === 404) {
+      if (error.status === 404) {
         // a 404 error is thrown when GCP's config hasn't been set yet.
         return;
       }
@@ -162,7 +162,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
     } catch (e: any) {
       const error = await this.parseApiError(e);
       if (
-        error.httpStatus === 400 &&
+        error.status === 400 &&
         error.errors?.some((str: string) => str.includes(`keys haven't been configured yet`))
       ) {
         // When first mounting a SSH engine it throws a 400 error with this specific message.
@@ -196,7 +196,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
     const error = await this.api.parseError(e);
     return {
       backend,
-      httpStatus: error.status,
+      status: error.status,
       ...(error.response || {}),
     };
   }
