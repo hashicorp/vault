@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/stretchr/testify/require"
@@ -20,8 +19,8 @@ import (
 // standing in for Monday.com. A board with two pages returns every item in
 // order and the second request carries the cursor. ids-only asks the API for
 // ids and never for column values. --group-id sends a group rule. An empty
-// board returns an empty list and a missing board returns ErrBoardNotFound. A
-// 503 is retried using the retryDelay override and a 401 is not retried.
+// board returns an empty list and a missing board returns ErrBoardNotFound.
+// Retry behavior is covered in retry_test.go.
 func TestListItemsReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -49,7 +48,6 @@ func TestListItemsReq_Run(t *testing.T) {
 		body   string
 	}
 	ok := func(body string) serverReply { return serverReply{status: 200, body: body} }
-	httpErr := func(status int) serverReply { return serverReply{status: status, body: `{}`} }
 
 	run := func(t *testing.T, req *ListItemsReq, replies []serverReply) (*ListItemsRes, []wireRequest, error) {
 		t.Helper()
@@ -208,25 +206,6 @@ func TestListItemsReq_Run(t *testing.T) {
 		_, reqs, err := run(t, &ListItemsReq{BoardID: boardID}, []serverReply{ok(emptyBoard)})
 		require.NoError(t, err)
 		require.NotContains(t, reqs[0].Query, "subitems")
-	})
-
-	t.Run("retry: HTTP 503 then success", func(t *testing.T) {
-		t.Parallel()
-
-		res, reqs, err := run(t, &ListItemsReq{BoardID: boardID, retryDelay: time.Millisecond},
-			[]serverReply{httpErr(503), ok(emptyBoard)})
-		require.NoError(t, err)
-		require.Len(t, reqs, 2)
-		require.Empty(t, res.Items)
-	})
-
-	t.Run("no retry: HTTP 401", func(t *testing.T) {
-		t.Parallel()
-
-		res, reqs, err := run(t, &ListItemsReq{BoardID: boardID, retryDelay: time.Millisecond}, []serverReply{httpErr(401)})
-		require.Len(t, reqs, 1)
-		require.Nil(t, res)
-		require.ErrorContains(t, err, "items page query")
 	})
 }
 

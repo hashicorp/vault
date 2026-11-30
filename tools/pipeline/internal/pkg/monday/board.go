@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 )
 
@@ -73,7 +72,7 @@ func getBoard(ctx context.Context, client *graphql.Client, boardID string, retry
 		"boardId": graphql.ID(boardID),
 	}
 
-	err := retry.Do(
+	err := doWithRetry(ctx, idempotentPolicy, retryDelay,
 		func() error {
 			if err := client.Query(ctx, &query, vars); err != nil {
 				slog.Default().DebugContext(ctx, "boards query failed",
@@ -83,12 +82,6 @@ func getBoard(ctx context.Context, client *graphql.Client, boardID string, retry
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("boards query: %w", err)

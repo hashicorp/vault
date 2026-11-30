@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -65,7 +64,7 @@ func (r *CreateSubitemReq) Run(ctx context.Context, client *graphql.Client) (*Cr
 	}
 
 	var res *CreateSubitemRes
-	err := retry.Do(
+	err := doWithRetry(ctx, createPolicy, r.retryDelay,
 		func() error {
 			if err := client.Mutate(ctx, &mutation, vars); err != nil {
 				slog.Default().DebugContext(ctx, "create_subitem mutation failed",
@@ -78,12 +77,6 @@ func (r *CreateSubitemReq) Run(ctx context.Context, client *graphql.Client) (*Cr
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create_subitem mutation: %w", err)

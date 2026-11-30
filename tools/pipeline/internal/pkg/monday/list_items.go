@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -279,7 +278,7 @@ func appendNodes[N listNode](items []ListedItem, nodes []N, name string) []Liste
 
 // query runs one items page query, retrying retryable errors.
 func (r *ListItemsReq) query(ctx context.Context, client *graphql.Client, q any, vars map[string]any) error {
-	err := retry.Do(
+	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
 		func() error {
 			if err := client.Query(ctx, q, vars); err != nil {
 				slog.Default().DebugContext(ctx, "items page query failed",
@@ -289,12 +288,6 @@ func (r *ListItemsReq) query(ctx context.Context, client *graphql.Client, q any,
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return fmt.Errorf("items page query: %w", err)

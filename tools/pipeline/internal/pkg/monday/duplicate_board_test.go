@@ -20,11 +20,10 @@ import (
 // httptest server standing in for Monday.com. It asserts the exact mutation
 // and variables sent on the wire (including the DuplicateBoardType enum type
 // and the default duplicate type), that the nested board in the response is
-// mapped into DuplicateBoardRes, and the retry behavior: 429 and 5xx responses
-// and complexity-budget errors are retried and then succeed, retryable errors
-// give up after 5 attempts, non-retryable HTTP and GraphQL errors (HTTP 200
-// with an errors array) are sent exactly once, and cancelling the context
-// stops further retries.
+// mapped into DuplicateBoardRes, that a 503 is not retried (duplicating is not
+// idempotent), and that non-retryable GraphQL errors (HTTP 200 with an errors
+// array) are surfaced after one request. Generic retry behavior is covered in
+// retry_test.go.
 func TestDuplicateBoardReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -56,18 +55,13 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 	}
 
 	ok := serverReply{status: 200, body: successResponse}
-	complexity := serverReply{status: 200, body: complexityResponse}
 	httpErr := func(status int) serverReply { return serverReply{status: status, body: `{}`} }
 
 	// run executes req against an httptest server that answers each request
 	// with the next reply (the last reply repeats), and returns the result
-	// along with every request the server saw. When cancelOnRequest is set the
-	// server cancels the request's context as soon as it receives a request.
-	run := func(t *testing.T, req *DuplicateBoardReq, replies []serverReply, cancelOnRequest bool) (*DuplicateBoardRes, []wireRequest, error) {
+	// along with every request the server saw.
+	run := func(t *testing.T, req *DuplicateBoardReq, replies []serverReply) (*DuplicateBoardRes, []wireRequest, error) {
 		t.Helper()
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-
 		var mu sync.Mutex
 		var reqs []wireRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,9 +72,6 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 			n := len(reqs)
 			mu.Unlock()
 
-			if cancelOnRequest {
-				cancel()
-			}
 			rep := replies[min(n-1, len(replies)-1)]
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(rep.status)
@@ -89,7 +80,7 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 		t.Cleanup(srv.Close)
 		c := graphql.NewClient(srv.URL, srv.Client())
 
-		res, err := req.Run(ctx, c)
+		res, err := req.Run(context.Background(), c)
 		mu.Lock()
 		defer mu.Unlock()
 		return res, append([]wireRequest(nil), reqs...), err
@@ -110,14 +101,12 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 	dupRes := &DuplicateBoardRes{BoardID: "4444444444", BoardName: "vault-51558 copy"}
 
 	for name, tc := range map[string]struct {
-		req             *DuplicateBoardReq
-		replies         []serverReply // the last reply repeats
-		cancelOnRequest bool
-		wantCalls       int
-		wantVars        map[string]any
-		wantRes         *DuplicateBoardRes
-		wantErr         string
-		wantCanceled    bool
+		req       *DuplicateBoardReq
+		replies   []serverReply // the last reply repeats
+		wantCalls int
+		wantVars  map[string]any
+		wantRes   *DuplicateBoardRes
+		wantErr   string
 	}{
 		"type: default is structure only": {
 			req: dupReq(""), replies: []serverReply{ok}, wantCalls: 1,
@@ -135,68 +124,22 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 			req: dupReq(DuplicateBoardWithPulsesAndUpdates), replies: []serverReply{ok}, wantCalls: 1,
 			wantVars: dupVars("duplicate_board_with_pulses_and_updates"), wantRes: dupRes,
 		},
-		"retry: HTTP 429 then success": {
-			req: dupReq(""), replies: []serverReply{httpErr(429), ok}, wantCalls: 2,
-			wantVars: structureVars, wantRes: dupRes,
-		},
-		"retry: HTTP 500 then success": {
-			req: dupReq(""), replies: []serverReply{httpErr(500), ok}, wantCalls: 2,
-			wantVars: structureVars, wantRes: dupRes,
-		},
-		"retry: HTTP 503 then success": {
-			req: dupReq(""), replies: []serverReply{httpErr(503), ok}, wantCalls: 2,
-			wantVars: structureVars, wantRes: dupRes,
-		},
-		"retry: complexity budget error then success": {
-			req: dupReq(""), replies: []serverReply{complexity, ok}, wantCalls: 2,
-			wantVars: structureVars, wantRes: dupRes,
-		},
-		"retry: two failures then success": {
-			req: dupReq(""), replies: []serverReply{httpErr(502), httpErr(504), ok}, wantCalls: 3,
-			wantVars: structureVars, wantRes: dupRes,
-		},
-		"retry: retryable HTTP error exhausts 5 attempts": {
-			req: dupReq(""), replies: []serverReply{httpErr(503)}, wantCalls: 5,
-			wantVars: structureVars, wantErr: duplicateBoardErrorPrefix,
-		},
-		"retry: retryable GraphQL error exhausts 5 attempts": {
-			req: dupReq(""), replies: []serverReply{complexity}, wantCalls: 5,
-			wantVars: structureVars, wantErr: "omplexity",
-		},
-		"no retry: HTTP 400": {
-			req: dupReq(""), replies: []serverReply{httpErr(400)}, wantCalls: 1,
-			wantVars: structureVars, wantErr: duplicateBoardErrorPrefix,
-		},
-		"no retry: HTTP 401": {
-			req: dupReq(""), replies: []serverReply{{status: 401, body: unauthorizedResponse}}, wantCalls: 1,
-			wantVars: structureVars, wantErr: duplicateBoardErrorPrefix,
-		},
-		"no retry: HTTP 403": {
-			req: dupReq(""), replies: []serverReply{httpErr(403)}, wantCalls: 1,
+		// Duplicating has no idempotency key, so a 5xx after a committed
+		// duplicate would make a second board. Only 429 and complexity errors
+		// are retried.
+		"no retry: HTTP 503 (duplicate is not idempotent)": {
+			req: dupReq(""), replies: []serverReply{httpErr(503)}, wantCalls: 1,
 			wantVars: structureVars, wantErr: duplicateBoardErrorPrefix,
 		},
 		"no retry: GraphQL board not found in 200 response": {
 			req: dupReq(""), replies: []serverReply{{status: 200, body: boardNotFoundResp}}, wantCalls: 1,
 			wantVars: structureVars, wantErr: "Board not found",
 		},
-		"cancel: cancelled context stops retrying": {
-			// The server cancels the context as soon as it receives the
-			// request and replies with a retryable 503. Run must return the
-			// cancellation without a second attempt and without waiting out
-			// the hour-long retry delay (otherwise the test would hang).
-			req:             &DuplicateBoardReq{TemplateID: "1111111111", BoardName: "vault-51558 copy", retryDelay: time.Hour},
-			replies:         []serverReply{httpErr(503)},
-			cancelOnRequest: true,
-			wantCalls:       1,
-			wantVars:        structureVars,
-			wantErr:         duplicateBoardErrorPrefix,
-			wantCanceled:    true,
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			res, reqs, err := run(t, tc.req, tc.replies, tc.cancelOnRequest)
+			res, reqs, err := run(t, tc.req, tc.replies)
 
 			// Make sure retryable errors are retried and everything else is sent once
 			require.Len(t, reqs, tc.wantCalls, "unexpected number of requests")
@@ -209,9 +152,6 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Nil(t, res)
-				if tc.wantCanceled {
-					require.ErrorIs(t, err, context.Canceled)
-				}
 				return
 			}
 			require.NoError(t, err)

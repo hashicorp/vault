@@ -110,7 +110,9 @@ func (r *GetItemIDReq) getByParent(ctx context.Context, client *graphql.Client) 
 		"parentId": graphql.ID(r.ParentID),
 	}
 
-	err := client.Query(ctx, &query, vars)
+	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay, func() error {
+		return client.Query(ctx, &query, vars)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("querying subitem by parent-id: %w", err)
 	}

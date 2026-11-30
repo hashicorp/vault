@@ -5,25 +5,11 @@ package monday
 
 import (
 	"net/http"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 )
 
 const apiURL = "https://api.monday.com/v2"
-
-// defaultRetryDelay is the fixed delay between attempts when a mutation fails
-// with a retryable error.
-const defaultRetryDelay = 5 * time.Second
-
-// retryDelayOrDefault returns d, or defaultRetryDelay when d is zero. Requests
-// carry an unexported delay override so tests can shorten the wait.
-func retryDelayOrDefault(d time.Duration) time.Duration {
-	if d == 0 {
-		return defaultRetryDelay
-	}
-	return d
-}
 
 // DuplicateBoardType is the GraphQL enum for the duplicate_board mutation's
 // duplicate_type argument. Implements graphql.GraphQLType so that hasura emits
@@ -62,8 +48,14 @@ func (t *mondayAuthTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 // NewClient returns a Monday.com GraphQL client authenticated with token.
 func NewClient(token string) *graphql.Client {
+	return newClient(apiURL, token)
+}
+
+// newClient builds the authenticated client for url. It exists so tests can
+// target an httptest server while still exercising NewClient's wiring.
+func newClient(url, token string) *graphql.Client {
 	httpClient := &http.Client{
 		Transport: &mondayAuthTransport{token: token},
 	}
-	return graphql.NewClient(apiURL, httpClient)
+	return graphql.NewClient(url, httpClient)
 }
