@@ -48,8 +48,14 @@ func (t *mondayAuthTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 // NewClient returns a Monday.com GraphQL client authenticated with token.
 func NewClient(token string) *graphql.Client {
+	return newClient(apiURL, token)
+}
+
+// newClient builds the authenticated client for url. It exists so tests can
+// target an httptest server while still exercising NewClient's wiring.
+func newClient(url, token string) *graphql.Client {
 	httpClient := &http.Client{
 		Transport: &mondayAuthTransport{token: token},
 	}
-	return graphql.NewClient(apiURL, httpClient)
+	return graphql.NewClient(url, httpClient)
 }
