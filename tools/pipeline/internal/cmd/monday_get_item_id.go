@@ -55,10 +55,12 @@ func newMondayGetItemIDCmd() *cobra.Command {
 	cmd.Flags().StringVar(&req.BoardID, "board-id", "", "Monday.com id for the board that contains the item.")
 	cmd.Flags().StringVar(&req.ItemName, "item-name", "", "Name of the Monday.com item for which we want the id.")
 	cmd.Flags().BoolVar(&githubOutput, "github-output", false, "Write board item's item-id and board-id to $GITHUB_OUTPUT")
+	cmd.Flags().BoolVar(&req.Unique, "unique", false, "Fail, listing the ids, if more than one item on the board has the name. Cannot be used with --parent-id")
 	cmd.Flags().StringVar(&req.ParentID, "parent-id", "", "Monday.com id of the parent item whose subitems are searched. Cannot be used with --board-id flag.")
 	_ = cmd.MarkFlagRequired("item-name")
 	cmd.MarkFlagsOneRequired("board-id", "parent-id")
 	cmd.MarkFlagsMutuallyExclusive("board-id", "parent-id")
+	cmd.MarkFlagsMutuallyExclusive("unique", "parent-id")
 
 	return cmd
 }

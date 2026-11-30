@@ -27,9 +27,15 @@ reads the item and refuses to delete it if the item is not on --board-id or
 its name does not equal --expect-name. --expect-name is required unless
 --dry-run is set. Deleting an item also deletes its subitems.
 
+--expect-name does not protect against duplicate names when the item id came
+from a name lookup such as get-item-id: that command returns the first item with
+the name, and the name check then compares that item to the same name. Use
+get-item-id --unique, or --dry-run, which lists the ids of other items on the
+board that have exactly the same name.
+
 --dry-run is read-only. It prints the item id, name, board id, group, parent
-item (for a subitem) and subitem count. If --expect-name is also set, the dry
-run checks it too.
+item (for a subitem), subitem count and the ids of other items on the board
+with the same name. If --expect-name is also set, the dry run checks it too.
 
 Run --dry-run first, then copy the name into --expect-name:
 
