@@ -23,6 +23,8 @@ func (c *Core) createAndStoreOAuthJwtTokenEntry(ctx context.Context, req *logica
 	return nil
 }
 
+func (c *Core) recordEntityActivityOAuthJWT(_ *logical.TokenEntry, _, _ string) {}
+
 func getJwtIssuer(_ map[string]interface{}) string {
 	return ""
 }
