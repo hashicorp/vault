@@ -611,17 +611,20 @@
         </F.HelperText>
       </Hds::Form::Toggle::Field>
       {{#if this.showToggleTextInput}}
-        <label for={{@attr.name}} class="sr-only">{{this.labelString}}</label>
-        <input
-          data-test-input={{@attr.name}}
-          id={{@attr.name}}
+        <Hds::Form::TextInput::Field
+          name={{@attr.name}}
+          @id={{@attr.name}}
+          @value={{or (get @model this.valuePath) @attr.options.defaultValue}}
           autocomplete="off"
           spellcheck="false"
-          value={{or (get @model this.valuePath) @attr.options.defaultValue}}
-          {{on "change" this.onChangeWithEvent}}
-          class="input has-top-margin-xs"
           maxLength={{@attr.options.characterLimit}}
-        />
+          {{on "change" this.onChangeWithEvent}}
+          data-test-input={{@attr.name}}
+          class="has-top-margin-xxs"
+          as |F|
+        >
+          <F.Label class="sr-only">{{this.labelString}}</F.Label>
+        </Hds::Form::TextInput::Field>
       {{/if}}
     {{else if (eq @attr.options.editType "stringArray")}}
       <StringList
