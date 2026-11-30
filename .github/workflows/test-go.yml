@@ -290,6 +290,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout-ref }}
+      - uses: ./.github/actions/set-up-swtpm
       - if: needs.test-matrix.outputs.is-ent-repo == 'true'
         name: Authenticate to Vault
         id: vault-auth
@@ -422,10 +423,6 @@ jobs:
         # Enterprise repo runners do not allow sudo, so can't install gVisor there yet.
         name: Set up gVisor
         uses: ./.github/actions/set-up-gvisor
-      - name: Install swtpm
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y swtpm swtpm-tools
       - id: run-go-tests
         name: Run Go tests
         timeout-minutes: ${{ fromJSON(env.TIMEOUT_IN_MINUTES) }}
