@@ -727,7 +727,7 @@ jobs:
           echo "slackbot-webhook-url=${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.FEED_VAULT_CI_OFFICIAL_WEBHOOK_URL || steps.secrets.outputs.slackbot-webhook-url }}" | tee -a "$GITHUB_OUTPUT"
       - if: ${{ needs.setup.outputs.is-fork == 'false' }}
         name: Download test results tarballs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: test-results_*.tar.gz
           path: test-results-tarballs
@@ -811,7 +811,7 @@ jobs:
           always() &&
           steps.status.outputs.result != 'success' &&
           (github.ref_name == 'main' || startsWith(github.ref_name, 'release/'))
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           errors: true # exit with an error if the payload is invalid
           retries: rapid # retry if we're being rated limited
@@ -843,14 +843,14 @@ jobs:
                     emoji: true
                   url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-      - uses: hashicorp/actions-generate-metadata@a43468dfb100445f2c2aa52cdc3d57b2c982a0f3 # v1.1.4
+      - uses: hashicorp/actions-generate-metadata@780b17558ee4b93391b26a9e08d7cb858d9ae1e8 # v1.3.0
         # create build metadata if we successfully created artifacts
         if: needs.artifacts-ent.result == 'success' || needs.artifacts-ce.result == 'success'
         id: generate-metadata-file
         with:
           version: ${{ needs.setup.outputs.vault-version-metadata }}
           product: ${{ needs.setup.outputs.vault-binary-name }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.generate-metadata-file.outcome == 'success' # upload our metadata if we created it
         with:
           name: metadata.json
@@ -858,7 +858,7 @@ jobs:
           if-no-files-found: error
       - if: needs.setup.outputs.is-ent-branch == 'true' && needs.artifacts-ent.result == 'success'
         id: generate-pao-metadata
-        uses: hashicorp-forge/actions-pao-tool/collect@0409050df899ec0612745ca17e47c0fba18b7c10 # v1.1.0
+        uses: hashicorp-forge/actions-pao-tool/collect@80c9eb7cedc50cf307a7f9eecb59bb38fda107ad # v1.1.1
       # This job has no other reason to need a Go toolchain, but the Instana upload
       # step below shells out to `go run`. setup already primed the shared module
       # cache, so this should be a cache hit rather than a fresh download.
