@@ -135,4 +135,37 @@ module('Unit | Service | auth', function (hooks) {
       assert.deepEqual(await this.service.lookupTokenData('my-token', true, data), data);
     });
   });
+
+  module('#persistAuthData', function () {
+    test('it throws instead of storing auth data without a token', async function (assert) {
+      const setTokenData = sinon.spy(this.service, 'setTokenData');
+      const lookup = sinon.stub(this.service.api.auth, 'tokenLookUpSelf');
+      await assert.rejects(
+        this.service.persistAuthData('1', {
+          authMethodType: 'okta',
+          authMountPath: 'okta',
+          displayName: 'okta',
+        }),
+        /The okta login response did not include a token/
+      );
+      assert.true(setTokenData.notCalled, 'nothing is stored');
+      assert.true(lookup.notCalled, 'lookup-self is not requested without a token');
+    });
+  });
+
+  module('#removeTokenlessData', function () {
+    test('it removes stored entries without a token', function (assert) {
+      const stored = {
+        'vault-okta☃1': { authMethodType: 'okta', displayName: 'okta' },
+        'vault-token☃1': { authMethodType: 'token', token: 'hvs.token' },
+      };
+      sinon.stub(this.service, 'getTokensFromStorage').returns(Object.keys(stored));
+      sinon.stub(this.service, 'getTokenData').callsFake((key) => stored[key]);
+      const remove = sinon.stub(this.service, 'removeTokenData');
+
+      this.service.removeTokenlessData();
+
+      assert.true(remove.calledOnceWithExactly('vault-okta☃1'), 'only the entry without a token is removed');
+    });
+  });
 });
