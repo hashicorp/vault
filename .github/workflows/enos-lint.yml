@@ -61,7 +61,7 @@ jobs:
         with:
           terraform_wrapper: false
       - if: contains(fromJSON(steps.changed-files.outputs.changed-files).groups, 'test_enos')
-        uses: hashicorp/action-setup-enos@bfd47bdf7d118b9372acfaab048bcb9967026747 # v1.54
+        uses: hashicorp/action-setup-enos@e509d19dae4f84ae971f3a782c603641b8a03b7e # v1.55
       - if: contains(fromJSON(steps.changed-files.outputs.changed-files).groups, 'test_enos')
         name: Ensure shellcheck is available for linting
         run: which shellcheck || (sudo apt update && sudo apt install -y shellcheck)

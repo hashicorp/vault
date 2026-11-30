@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/vault/sdk/helper/errutil"
 	"github.com/hashicorp/vault/sdk/helper/wrapping"
 	"github.com/hashicorp/vault/sdk/logical"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestTranslation_Errors(t *testing.T) {
@@ -57,6 +58,41 @@ func TestTranslation_StorageEntry(t *testing.T) {
 		if !reflect.DeepEqual(c, e) {
 			t.Fatalf("Entries did not match: %#v, %#v", e, c)
 		}
+	}
+}
+
+// TestTranslation_TokenEntryEphemeralIdentity verifies ephemeral identity context survives protobuf conversion in both directions.
+func TestTranslation_TokenEntryEphemeralIdentity(t *testing.T) {
+	t.Parallel()
+
+	entry := &logical.TokenEntry{
+		ID: "token-id",
+		EphemeralIdentity: &logical.EphemeralIdentityContext{
+			Version:    logical.EphemeralIdentityContextVersion1,
+			SourceID:   "profile-id",
+			SourceType: logical.EphemeralIdentitySourceOAuthProfile,
+			Subject:    "subject-id",
+			Groups:     []string{"admins", "operators"},
+			Metadata:   map[string]string{"department": "engineering"},
+		},
+	}
+
+	protoEntry := LogicalTokenEntryToProtoTokenEntry(entry)
+	wire, err := proto.Marshal(protoEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedProtoEntry := new(TokenEntry)
+	if err := proto.Unmarshal(wire, decodedProtoEntry); err != nil {
+		t.Fatal(err)
+	}
+
+	roundTripped, err := ProtoTokenEntryToLogicalTokenEntry(decodedProtoEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(entry, roundTripped) {
+		t.Fatalf("Token entries did not match after protobuf round trip: %#v, %#v", entry, roundTripped)
 	}
 }
 
