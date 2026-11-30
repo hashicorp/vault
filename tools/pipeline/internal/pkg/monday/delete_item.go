@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/avast/retry-go/v4"
@@ -62,6 +63,10 @@ type DeleteItemRes struct {
 	// SubitemCount is the number of subitems that are deleted along with the item.
 	SubitemCount int  `json:"subitem_count"`
 	Deleted      bool `json:"deleted"`
+	// SameNameItemIDs lists the other items on the board with exactly the same
+	// name. It is only filled on a dry run, because --expect-name cannot tell
+	// duplicates apart.
+	SameNameItemIDs []string `json:"same_name_item_ids,omitempty"`
 }
 
 // Run checks that the item matches the request and then deletes it. Deleting
@@ -108,6 +113,15 @@ func (r *DeleteItemReq) Run(ctx context.Context, client *graphql.Client) (*Delet
 	}
 
 	if r.DryRun {
+		list, err := (&ListItemsReq{BoardID: it.BoardID, Name: it.Name, IDsOnly: true, retryDelay: r.retryDelay}).Run(ctx, client)
+		if err != nil {
+			return nil, fmt.Errorf("checking for other items named %q: %w", it.Name, err)
+		}
+		for _, other := range list.Items {
+			if other.ID != it.ID {
+				res.SameNameItemIDs = append(res.SameNameItemIDs, other.ID)
+			}
+		}
 		return res, nil
 	}
 
@@ -177,7 +191,7 @@ func (r *DeleteItemRes) ToTable() table.Writer {
 	t.Style().Options.SeparateFooter = false
 	t.Style().Options.SeparateHeader = false
 	t.Style().Options.SeparateRows = false
-	t.AppendHeader(table.Row{"item_id", "item_name", "board_id", "group_id", "group_title", "parent_item_id", "subitem_count", "deleted"})
-	t.AppendRow(table.Row{r.ItemID, r.ItemName, r.BoardID, r.GroupID, r.GroupTitle, r.ParentItemID, strconv.Itoa(r.SubitemCount), r.Deleted})
+	t.AppendHeader(table.Row{"item_id", "item_name", "board_id", "group_id", "group_title", "parent_item_id", "subitem_count", "same_name_items", "deleted"})
+	t.AppendRow(table.Row{r.ItemID, r.ItemName, r.BoardID, r.GroupID, r.GroupTitle, r.ParentItemID, strconv.Itoa(r.SubitemCount), strings.Join(r.SameNameItemIDs, ","), r.Deleted})
 	return t
 }
