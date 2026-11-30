@@ -48,6 +48,27 @@ module('Integration | Component | namespace-picker', function (hooks) {
     );
   });
 
+  test('it shows the error message when loading namespaces fails', async function (assert) {
+    sinon
+      .stub(this.nsService.findNamespacesForUser, 'perform')
+      .rejects(new Error('unable to list namespaces'));
+
+    await render(hbs`<NamespacePicker />`);
+    await click(GENERAL.button('namespace-picker'));
+
+    assert.dom(GENERAL.messageError).hasText('Error unable to list namespaces');
+  });
+
+  test('it does not show an error when loading namespaces is cancelled', async function (assert) {
+    const cancelation = Object.assign(new Error('The task was canceled'), { name: 'TaskCancelation' });
+    sinon.stub(this.nsService.findNamespacesForUser, 'perform').rejects(cancelation);
+
+    await render(hbs`<NamespacePicker />`);
+    await click(GENERAL.button('namespace-picker'));
+
+    assert.dom(GENERAL.messageError).doesNotExist('a cancelled load is not reported as an error');
+  });
+
   test('it selects the current namespace', async function (assert) {
     await render(hbs`<NamespacePicker />`);
     assert.dom(GENERAL.button('namespace-picker')).hasText('child1', 'it just displays the namespace node');

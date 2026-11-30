@@ -8,9 +8,9 @@ import { action } from '@ember/object';
 import { service } from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 import { toLabel } from 'core/helpers/to-label';
-import errorMessage from 'vault/utils/error-message';
 import timestamp from 'core/utils/timestamp';
 
+import type ApiService from 'vault/services/api';
 import type DownloadService from 'vault/services/download';
 import type { Extensions } from 'vault/services/download';
 import type FlashMessageService from 'vault/services/flash-messages';
@@ -30,6 +30,7 @@ interface Args {
 }
 
 export default class PkiIssuerDetailsComponent extends Component<Args> {
+  @service declare readonly api: ApiService;
   @service declare readonly download: DownloadService;
   @service declare readonly flashMessages: FlashMessageService;
 
@@ -69,7 +70,7 @@ export default class PkiIssuerDetailsComponent extends Component<Args> {
 
   // Replaces <DownloadButton> so the menu rows can be <Hds::Dropdown> list items.
   @action
-  downloadIssuer(format: 'der' | 'pem', close: CallableFunction) {
+  async downloadIssuer(format: 'der' | 'pem', close: CallableFunction) {
     const { issuer_id: issuerId } = this.args.issuer;
     const content = format === 'der' ? this.args.der : this.args.pem;
     // Matches the filename <DownloadButton> produces.
@@ -82,7 +83,11 @@ export default class PkiIssuerDetailsComponent extends Component<Args> {
       this.download.miscExtension(filename, content as string, format as keyof Extensions);
       this.flashMessages.info(`Downloading ${filename}`);
     } catch (error) {
-      this.flashMessages.danger(errorMessage(error, 'There was a problem downloading. Please try again.'));
+      const { message } = await this.api.parseError(
+        error,
+        'There was a problem downloading. Please try again.'
+      );
+      this.flashMessages.danger(message);
     }
     close();
   }

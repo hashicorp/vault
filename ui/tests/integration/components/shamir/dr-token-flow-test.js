@@ -221,6 +221,22 @@ module('Integration | Component | shamir/dr-token-flow', function (hooks) {
     assert.dom(GENERAL.messageError).hasText('Error error parsing PGP key');
   });
 
+  test('it shows an invalid token error when the primary root token is rejected', async function (assert) {
+    this.server.get('/sys/replication/dr/secondary/generate-operation-token/attempt', () =>
+      overrideResponse(403, { errors: ['permission denied'] })
+    );
+
+    await render(hbs`<Shamir::DrTokenFlow @action="generate-dr-operation-token" />`);
+    await click(GENERAL.button('generate-token-cta'));
+    await fillIn(GENERAL.inputByAttr('primary-token'), 'bad-token');
+    await click('[data-test-submit-primary-token]');
+
+    await waitFor(GENERAL.messageError);
+    assert
+      .dom(GENERAL.messageError)
+      .hasText('Error Invalid primary root token. Please check the token and try again.');
+  });
+
   test('it cancels correctly when generation not started', async function (assert) {
     assert.expect(2);
     const cancelSpy = sinon.spy();

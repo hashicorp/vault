@@ -35,7 +35,7 @@ module('Integration | Component | page/error', function (hooks) {
 
   test('it should render 404 error', async function (assert) {
     this.error = {
-      httpStatus: 404,
+      status: 404,
       path: '/v1/kubernetes/config',
     };
     await this.renderComponent();
@@ -49,7 +49,7 @@ module('Integration | Component | page/error', function (hooks) {
 
   test('it should render 403 error', async function (assert) {
     this.error = {
-      httpStatus: 403,
+      status: 403,
       path: '/v1/kubernetes/config',
     };
     await this.renderComponent();
@@ -63,7 +63,7 @@ module('Integration | Component | page/error', function (hooks) {
 
   test('it should render error codes that do not have default messages', async function (assert) {
     this.error = {
-      httpStatus: 400,
+      status: 400,
       errors: ['something has gone wrong'],
     };
     await this.renderComponent();
@@ -94,7 +94,7 @@ module('Integration | Component | page/error', function (hooks) {
   });
 
   test('it updates when error arg changes', async function (assert) {
-    this.error = { httpStatus: 403, path: '/v1/kubernetes/config' };
+    this.error = { status: 403, path: '/v1/kubernetes/config' };
     await this.renderComponent();
 
     assert
@@ -104,7 +104,7 @@ module('Integration | Component | page/error', function (hooks) {
         'Initial message renders'
       );
     // Change error arg using "set" to trigger reactivity
-    this.set('error', { httpStatus: 403, path: '/v1/kubernetes/roles' });
+    this.set('error', { status: 403, path: '/v1/kubernetes/roles' });
     assert
       .dom(GENERAL.pageError.message)
       .hasText(
@@ -169,7 +169,7 @@ module('Integration | Component | page/error', function (hooks) {
   // COMPONENT STYLING
   test('it defaults to inline error when @isFullPage is not provided', async function (assert) {
     this.error = {
-      httpStatus: 404,
+      status: 404,
       path: '/v1/kubernetes/config',
     };
     await this.renderComponent();
@@ -213,7 +213,7 @@ module('Integration | Component | page/error', function (hooks) {
 
   test('it renders media block when provided', async function (assert) {
     this.error = {
-      httpStatus: 404,
+      status: 404,
       path: '/v1/kubernetes/config',
     };
     await render(hbs`
@@ -229,7 +229,7 @@ module('Integration | Component | page/error', function (hooks) {
 
   test('it renders customFooter block instead of default footer when isFullPage is true', async function (assert) {
     this.error = {
-      httpStatus: 404,
+      status: 404,
       path: '/v1/kubernetes/config',
     };
     await render(hbs`
@@ -252,7 +252,7 @@ module('Integration | Component | page/error', function (hooks) {
 
   test('it renders path instead of errorURL if both exist', async function (assert) {
     this.error = {
-      httpStatus: 404,
+      status: 404,
       path: '/v1/kubernetes/config',
       errorURL: 'vault/secrets-engines/pki_int',
     };
@@ -268,7 +268,7 @@ module('Integration | Component | page/error', function (hooks) {
     const currentURLStub = sinon.stub(router, 'currentURL');
     currentURLStub.value('/vault/secret-engines/kv');
     this.error = {
-      httpStatus: 404,
+      status: 404,
       errorURL: 'vault/secrets-engines/pki_int',
     };
     await this.renderComponent();
@@ -283,7 +283,7 @@ module('Integration | Component | page/error', function (hooks) {
     const router = this.owner.lookup('service:router');
     const currentURLStub = sinon.stub(router, 'currentURL');
     currentURLStub.value('/vault/secret-engines/kv');
-    this.error = { httpStatus: 404 };
+    this.error = { status: 404 };
     await this.renderComponent();
 
     assert

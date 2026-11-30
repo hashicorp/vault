@@ -6,7 +6,6 @@
 import Component from '@glimmer/component';
 import { action } from '@ember/object';
 import { service } from '@ember/service';
-import errorMessage from 'vault/utils/error-message';
 import { tracked } from '@glimmer/tracking';
 import { assert } from '@ember/debug';
 /**
@@ -32,6 +31,7 @@ import { assert } from '@ember/debug';
  */
 
 export default class DownloadButton extends Component {
+  @service api;
   @service download;
   @service flashMessages;
   @tracked fetchedData;
@@ -68,7 +68,11 @@ export default class DownloadButton extends Component {
         this.args.onSuccess();
       }
     } catch (error) {
-      this.flashMessages.danger(errorMessage(error, 'There was a problem downloading. Please try again.'));
+      const { message } = await this.api.parseError(
+        error,
+        'There was a problem downloading. Please try again.'
+      );
+      this.flashMessages.danger(message);
     }
   }
 }

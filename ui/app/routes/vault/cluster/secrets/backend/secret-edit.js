@@ -375,7 +375,7 @@ export default Route.extend({
       // the application route sends control group errors to the approval page
       if (response?.isControlGroupError) throw response;
       // preserve the status so the error substate can render the not found / forbidden views
-      throw Object.assign(new Error(message), { httpStatus: status, errors: [message] });
+      throw Object.assign(new Error(message), { status, errors: [message] });
     }
   },
 
@@ -430,7 +430,7 @@ export default Route.extend({
       // prefer the error with the higher status, a 404 on one type should not hide a 403 on the other
       const worst = parsed.reduce((a, b) => ((b.status ?? 0) > (a.status ?? 0) ? b : a));
       // preserve the status so the error substate can render the not found / forbidden views
-      throw Object.assign(new Error(worst.message), { httpStatus: worst.status, errors: [worst.message] });
+      throw Object.assign(new Error(worst.message), { status: worst.status, errors: [worst.message] });
     }
 
     const roleType = succeeded === staticResp ? 'static' : 'dynamic';
@@ -631,7 +631,7 @@ export default Route.extend({
   async handleSecretModelError(capabilities, secretId, modelType, error, backend) {
     // can't read the path and don't have update capability, so re-throw
     if (!capabilities.canUpdate && modelType === 'secret') {
-      set(error, 'httpStatus', 403);
+      set(error, 'status', 403);
       throw error;
     }
     return {
@@ -719,7 +719,7 @@ export default Route.extend({
         if (status === 403) {
           secretModel = await this.handleSecretModelError(capabilities, secret, modelType, error, backend);
         } else {
-          set(error, 'httpStatus', status);
+          set(error, 'status', status);
           throw error;
         }
       }
@@ -728,7 +728,7 @@ export default Route.extend({
       }
     } else {
       // An unrecognized item type, such as `keymgmt/<unknown>`, has no model to load.
-      throw { httpStatus: 404, path: `${backend}/${secret}` };
+      throw { status: 404, path: `${backend}/${secret}` };
     }
 
     return {

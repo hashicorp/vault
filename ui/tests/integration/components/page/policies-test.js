@@ -226,6 +226,24 @@ module('Integration | Component | page/policies', function (hooks) {
     assert.ok(this.refreshSpy.notCalled, 'onRefresh callback was not called after failed delete');
   });
 
+  test('it shows the API error message when deleting an ACL policy fails', async function (assert) {
+    this.model = customPoliciesMockModel;
+
+    this.server.delete('/sys/policies/acl/:name', () =>
+      overrideResponse(400, { errors: ['policy is in use'] })
+    );
+
+    await this.renderComponent();
+    await click(`${SELECTORS.policyByName('custom')} ${GENERAL.menuTrigger}`);
+    await click(GENERAL.confirmTrigger);
+    await click(GENERAL.confirmButton);
+
+    assert.true(
+      this.flashMessages.danger.calledOnceWith('policy is in use'),
+      'flash message shows the message returned by the API'
+    );
+  });
+
   test('enterprise: it successfully deletes an RGP policy', async function (assert) {
     this.model = customPoliciesMockModel;
     this.policyType = 'rgp';

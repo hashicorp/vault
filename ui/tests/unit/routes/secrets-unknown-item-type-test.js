@@ -21,7 +21,7 @@ module('Unit | Route | secrets backend | unknown item type', function (hooks) {
 
     await assert.rejects(
       route.model({}, { to: { queryParams: {} } }),
-      (error) => error.httpStatus === 404 && error.path === 'keymgmt/foo',
+      (error) => error.status === 404 && error.path === 'keymgmt/foo',
       'the route throws a 404 instead of querying a model that does not exist'
     );
   });
@@ -33,7 +33,7 @@ module('Unit | Route | secrets backend | unknown item type', function (hooks) {
 
     assert.throws(
       () => route.createModel({ to: { queryParams: {} } }),
-      (error) => error.httpStatus === 404 && error.path === 'keymgmt',
+      (error) => error.status === 404 && error.path === 'keymgmt',
       'the route throws a 404 instead of creating a model that does not exist'
     );
   });

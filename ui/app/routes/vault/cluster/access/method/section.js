@@ -9,7 +9,7 @@ export default Route.extend({
   model(params) {
     const { section_name: section } = params;
     if (section !== 'configuration') {
-      throw { httpStatus: 404 };
+      throw { status: 404 };
     }
     return this.modelFor('vault.cluster.access.method');
   },

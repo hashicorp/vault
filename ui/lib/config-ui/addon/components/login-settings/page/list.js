@@ -7,7 +7,6 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { service } from '@ember/service';
 import { action } from '@ember/object';
-import errorMessage from 'vault/utils/error-message';
 
 /**
  * @module Page::LoginSettingsList
@@ -41,7 +40,7 @@ export default class LoginSettingsList extends Component {
       this.flashMessages.success(`Successfully deleted rule ${ruleToDelete}.`);
       this.router.refresh('vault.cluster.config-ui.login-settings');
     } catch (error) {
-      const message = errorMessage(error, 'Error deleting rule. Please try again.');
+      const { message } = await this.api.parseError(error, 'Error deleting rule. Please try again.');
       this.flashMessages.danger(message);
     }
   }
