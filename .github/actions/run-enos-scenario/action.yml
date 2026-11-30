@@ -106,7 +106,7 @@ runs:
 
     - if: inputs.setup-enos == 'true'
       name: Setup Enos
-      uses: hashicorp/action-setup-enos@bfd47bdf7d118b9372acfaab048bcb9967026747 # v1.54
+      uses: hashicorp/action-setup-enos@e509d19dae4f84ae971f3a782c603641b8a03b7e # v1.55
 
     - id: prepare-artifacts
       name: Prepare artifacts and debug directory
@@ -219,7 +219,7 @@ runs:
     - if: failure() && inputs.upload-debug-data == 'true'
       name: Upload debug data
       continue-on-error: true
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.prepare-artifacts.outputs.debug-data-artifact-name }}
         path: ${{ steps.prepare-artifacts.outputs.debug-data-dir }}
