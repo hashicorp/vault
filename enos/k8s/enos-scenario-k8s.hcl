@@ -1,4 +1,4 @@
-# Copyright IBM Corp. 2016, 2025
+# Copyright IBM Corp. 2016, 2026
 # SPDX-License-Identifier: BUSL-1.1
 #
 # CI entry point: .github/workflows/test-run-enos-scenario-containers.yml

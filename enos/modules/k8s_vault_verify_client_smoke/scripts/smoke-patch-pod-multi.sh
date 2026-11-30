@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright IBM Corp. 2016, 2025
+# Copyright IBM Corp. 2016, 2026
 # SPDX-License-Identifier: BUSL-1.1
 #
 # smoke-patch-pod-multi.sh — Smoke test: patch-pod with multiple labels in a
