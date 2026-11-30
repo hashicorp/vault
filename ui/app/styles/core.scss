@@ -59,7 +59,6 @@
 @use 'components/checklist-widget';
 @use 'components/console-ui-panel';
 @use 'components/control-group';
-@use 'components/doc-link';
 @use 'components/env-banner';
 @use 'components/explore-vault';
 @use 'components/form-section';
@@ -79,13 +78,11 @@
 @use 'components/overview-card';
 @use 'components/page-header-old';
 @use 'components/popup-menu';
-@use 'components/radio-card';
 @use 'components/radial-progress';
 @use 'components/raft-join';
 @use 'components/read-more';
 @use 'components/regex-validator';
 @use 'components/replication-dashboard';
-@use 'components/replication-page';
 @use 'components/replication-summary';
 @use 'components/role-item';
 @use 'components/search-select';

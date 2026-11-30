@@ -32,10 +32,11 @@ import (
 )
 
 const (
-	groupBucketsPrefix        = "packer/group/buckets/"
-	localAliasesBucketsPrefix = "packer/local-aliases/buckets/"
-	tpmBucketsPrefix          = "packer/tpm/buckets/"
-	tpmgroupBucketsPrefix     = "packer/tpmgroup/buckets/"
+	groupBucketsPrefix          = "packer/group/buckets/"
+	localAliasesBucketsPrefix   = "packer/local-aliases/buckets/"
+	tpmBucketsPrefix            = "packer/tpm/buckets/"
+	tpmgroupBucketsPrefix       = "packer/tpmgroup/buckets/"
+	entityMetadataBucketsPrefix = "packer/entitymetadata/buckets/"
 )
 
 var (
@@ -79,8 +80,21 @@ func (i *IdentityStore) Cleanup(context.Context) {
 	i.oidcAuthCodeCache.c.Stop()
 }
 
+// stopEntityMetadataLoad cancels the context of the background job in charge of loading entity metadata
+// from storage into memory. This is called during seal to stop the load job from continuing.
+func (i *IdentityStore) stopEntityMetadataLoad() {
+	i.entityMetadataLoadLock.Lock()
+	defer i.entityMetadataLoadLock.Unlock()
+
+	if i.entityMetadataLoadCancel != nil {
+		i.entityMetadataLoadCancel()
+		i.entityMetadataLoadCancel = nil
+	}
+}
+
 func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendConfig, logger log.Logger) (*IdentityStore, error) {
 	iStore := &IdentityStore{
+		entityMetadataLoadComplete:      make(chan struct{}),
 		view:                            config.StorageView,
 		logger:                          logger,
 		router:                          core.router,
@@ -95,6 +109,7 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 		mountLister:                     core,
 		syntheticAliasAccessorValidator: core,
 		billingCounter:                  core,
+		cohortChecker:                   core,
 		mfaBackend:                      core.loginMFABackend,
 		aliasLocks:                      locksutil.CreateLocks(),
 		activationManager:               core.FeatureActivationFlags,
@@ -106,6 +121,10 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 	err := iStore.resetDB()
 	if err != nil {
 		return nil, err
+	}
+
+	if err := iStore.initializeEntityMetadataDB(); err != nil {
+		return nil, fmt.Errorf("failed to initialize entity metadata database: %w", err)
 	}
 
 	entitiesPackerLogger := iStore.logger.Named("storagepacker").Named("entities")
@@ -146,6 +165,12 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 		return nil, fmt.Errorf("failed to create tpmgroup packer: %w", err)
 	}
 
+	entityMetadataPackerLogger := iStore.logger.Named("storagepacker").Named("entity_metadata")
+	core.AddLogger(entityMetadataPackerLogger)
+	iStore.entityMetadataPacker, err = storagepacker.NewStoragePacker(iStore.view, entityMetadataPackerLogger, entityMetadataBucketsPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create entity_metadata packer: %w", err)
+	}
 	unauthenticatedPaths := []string{
 		"oidc/.well-known/*",
 		"oidc/+/.well-known/*",
@@ -851,6 +876,11 @@ func (i *IdentityStore) invalidateEntityBucket(ctx context.Context, key string) 
 				}
 			}
 
+			if err := i.detachMovedAliasesFromStaleEntitiesInTxn(txn, bucketEntity, memDBEntities); err != nil {
+				i.logger.Error("failed to detach moved aliases from stale entities", "entity_id", bucketEntity.ID, "error", err)
+				return
+			}
+
 			_, err = i.upsertEntityInTxn(ctx, txn, bucketEntity, nil, false, false)
 			if err != nil {
 				i.logger.Error("failed to update entity in MemDB", "entity_id", bucketEntity.ID, "error", err)
@@ -900,6 +930,41 @@ func (i *IdentityStore) invalidateEntityBucket(ctx context.Context, key string) 
 	}
 
 	txn.Commit()
+}
+
+func (i *IdentityStore) detachMovedAliasesFromStaleEntitiesInTxn(txn *memdb.Txn, entity *identity.Entity, memDBEntities []*identity.Entity) error {
+	for _, incomingAlias := range entity.Aliases {
+		indexedAlias, err := i.MemDBAliasByIDInTxn(txn, incomingAlias.ID, false, false)
+		if err != nil {
+			return err
+		}
+		if indexedAlias == nil || indexedAlias.CanonicalID == entity.ID {
+			continue
+		}
+
+		sourceEntity, err := i.MemDBEntityByIDInTxn(txn, indexedAlias.CanonicalID, true)
+		if err != nil {
+			return err
+		}
+		if sourceEntity != nil {
+			sourceEntity.DeleteAliasByID(incomingAlias.ID)
+			if err := i.MemDBUpsertEntityInTxn(txn, sourceEntity); err != nil {
+				return err
+			}
+			for index, cachedEntity := range memDBEntities {
+				if cachedEntity.ID == sourceEntity.ID {
+					memDBEntities[index] = sourceEntity
+					break
+				}
+			}
+		}
+
+		if err := i.MemDBDeleteAliasByIDInTxn(txn, incomingAlias.ID, false); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (i *IdentityStore) invalidateGroupBucket(ctx context.Context, key string) {

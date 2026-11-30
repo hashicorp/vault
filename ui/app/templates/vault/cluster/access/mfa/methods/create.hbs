@@ -10,30 +10,26 @@
     <Page::Breadcrumbs
       @breadcrumbs={{array
         (hash label="Vault" route="vault.cluster.dashboard" icon="vault")
-        (hash label="Methods" route="vault.cluster.access.mfa.methods.index")
+        (hash label="Multi-factor authentication" route="vault.cluster.access.mfa.methods.index")
         (hash label="Configure MFA Method")
       }}
     />
   </:breadcrumbs>
   <:description>
     Enforce a secondary layer of identity verification (such as TOTP, Okta, or Duo) during the login process.
-    <Hds::Link::Inline @isHrefExternal={{true}} @href={{doc-link "/vault/gui/login-mfa"}}>
-      Learn more
-    </Hds::Link::Inline>
+    <Hds::Link::Inline @isHrefExternal={{true}} @href={{doc-link "/vault/gui/login-mfa"}}>Learn more</Hds::Link::Inline>
   </:description>
 </Page::Header>
 
 <div>
   {{#if this.showForms}}
-    <h3 class="is-size-4 has-text-weight-semibold">Settings</h3>
-    <p class="has-border-top-light has-top-padding-l">
+    <h2 class="is-size-4 has-text-weight-semibold">Settings</h2>
+    <p class="has-border-top-light has-top-padding-m">
       {{this.description}}
       <Hds::Link::Inline
         @isHrefExternal={{true}}
         @href={{doc-link (concat "/vault/api-docs/secret/identity/mfa/" this.type)}}
-      >
-        Learn more
-      </Hds::Link::Inline>
+      >Learn more</Hds::Link::Inline>
     </p>
     <Mfa::MethodForm @form={{this.method}} @validations={{this.methodErrors}} class="is-shadowless" />
     <Mfa::MfaLoginEnforcementHeader
@@ -51,38 +47,28 @@
       />
     {{/if}}
   {{else}}
-    <div class="is-flex-row">
+    <Hds::Form::RadioCard::Group @name="mfa-authentication-radio-group" @alignment="center" as |G|>
       {{#each this.methods as |method|}}
-        <RadioCard
+        <G.RadioCard
+          @checked={{eq (lowercase method.name) this.type}}
           @value={{lowercase method.name}}
-          @groupValue={{this.type}}
-          @onChange={{this.onTypeSelect}}
+          {{on "change" (fn this.onTypeSelect (lowercase method.name))}}
           data-test-radio-card={{lowercase method.name}}
+          as |R|
         >
-          <Hds::Layout::Flex @justify="center" class="has-padding-16 is-flex-1">
-            <Hds::Layout::Flex @direction="column" @align="center" @justify="center">
-              <Icon
-                @name={{if (and method.iconMono this.isDarkMode) method.iconMono method.icon}}
-                @size="24"
-                class={{if (eq method.name "TOTP") "has-text-grey"}}
-              />
-              <Hds::Text::Body
-                @tag="p"
-                @weight="semibold"
-                @align="center"
-                class={{if (or (eq method.name "Okta") (eq method.name "TOTP")) "has-top-margin-xs"}}
-              >
-                {{method.name}}
-              </Hds::Text::Body>
-            </Hds::Layout::Flex>
-          </Hds::Layout::Flex>
-        </RadioCard>
+          <R.Icon @name={{if (and method.iconMono this.isDarkMode) method.iconMono method.icon}} />
+          <R.Label>{{method.name}}</R.Label>
+        </G.RadioCard>
       {{/each}}
-    </div>
+    </Hds::Form::RadioCard::Group>
+
     {{#if this.type}}
       <p class="has-top-margin-l">
         {{this.description}}
-        <DocLink @path={{concat "/vault/api-docs/secret/identity/mfa/" this.type}}>Learn more.</DocLink>
+        <Hds::Link::Inline
+          @href={{doc-link (concat "/vault/api-docs/secret/identity/mfa/" this.type)}}
+          @isHrefExternal={{true}}
+        >Learn more.</Hds::Link::Inline>
       </p>
       {{! in a future release cards may be displayed to choose from either template or custom config for TOTP }}
       {{! if template is selected a user could choose a predefined config for common authenticators and the values would be populated on the model }}

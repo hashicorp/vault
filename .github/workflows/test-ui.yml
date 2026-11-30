@@ -54,10 +54,10 @@ jobs:
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
           secrets: |
-            kv/data/github/hashicorp/vault-enterprise/github-token username-and-token | PRIVATE_REPO_GITHUB_TOKEN;
+            kv/data/github/hashicorp/vault-enterprise/github-token token | ELEVATED_GITHUB_TOKEN;
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ inputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.PRIVATE_REPO_GITHUB_TOKEN }}
+          github-token: ${{ inputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only
       - uses: ./.github/actions/install-tools
         with:
@@ -65,10 +65,13 @@ jobs:
       - name: build-go-dev
         env:
           GIT_CONFIG_COUNT: ${{ inputs.is-ent-repo == 'true' && '1' || '0' }}
-          GIT_CONFIG_KEY_0: url.https://user:${{ steps.secrets.outputs.PRIVATE_REPO_GITHUB_TOKEN }}@github.com.insteadOf
+          GIT_CONFIG_KEY_0: url.https://user:${{ steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com
           # Skip go generate. Generated code should be checked in.
           SKIP_GEN: "1"
+          # Build the root module on its own. Workspace mode needs checksums that aren't in any
+          # module's go.sum, and we don't keep go.work.sum in the tree.
+          GOWORK: "off"
         run: |
           rm -rf ./pkg
           mkdir ./pkg
@@ -136,9 +139,7 @@ jobs:
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
           secrets: |
-            kv/data/github/hashicorp/vault-enterprise/github-token username-and-token | PRIVATE_REPO_GITHUB_TOKEN;
             kv/data/github/hashicorp/vault-enterprise/license license_1 | VAULT_LICENSE;
-            kv/data/github/${{ github.repository }}/datadog-ci DATADOG_API_KEY;
       - name: Install Chrome
         uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
         with:
@@ -184,32 +185,6 @@ jobs:
         with:
           name: test-results-ui-${{ strategy.job-index }}
           path: ui/test-results
-      - name: Prepare datadog-ci
-        if: always() && startsWith(github.repository, 'hashicorp/vault') && strategy.job-index != 0
-        continue-on-error: true
-        run: |
-          if type datadog-ci > /dev/null 2>&1; then
-            exit 0
-          fi
-          # Curl does not always exit 1 if things go wrong. To determine if this is successful
-          # we'll silence all non-error output and check the results to determine success.
-          if ! out="$(curl -sSL --fail https://github.com/DataDog/datadog-ci/releases/latest/download/datadog-ci_linux-x64 --output /usr/local/bin/datadog-ci 2>&1)"; then
-            printf "failed to download datadog-ci: %s" "$out"
-          fi
-          if [[ -n "$out" ]]; then
-            printf "failed to download datadog-ci: %s" "$out"
-          fi
-          chmod +x /usr/local/bin/datadog-ci
-      - name: Upload test results to DataDog
-        if: (success() || failure()) && strategy.job-index != 0
-        continue-on-error: true
-        env:
-          DD_ENV: ci
-        run: |
-          if [[ ${{ github.repository }} == 'hashicorp/vault' ]]; then
-            export DATADOG_API_KEY=${{ secrets.DATADOG_API_KEY }}
-          fi
-          datadog-ci junit upload --service "$GITHUB_REPOSITORY" 'ui/test-results/qunit/results.xml'
       - if: always() && strategy.job-index != 0
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
         with:

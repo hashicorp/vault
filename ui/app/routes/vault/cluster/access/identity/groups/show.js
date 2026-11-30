@@ -20,7 +20,7 @@ export default class IdentityShowRoute extends Route {
 
     if (!tabs.includes(section)) {
       const error = new Error(`Invalid section: ${section}`);
-      error.httpStatus = 404;
+      error.status = 404;
       throw error;
     }
 
@@ -41,7 +41,7 @@ export default class IdentityShowRoute extends Route {
         : data.alias;
 
     return hash({
-      model: { ...data, alias, identityType: 'group', canAddAlias, canEditGroup },
+      model: { ...data, alias, identityType: 'group', canAddAlias, canEditGroup, canEdit: canEditGroup },
       section,
     });
   }

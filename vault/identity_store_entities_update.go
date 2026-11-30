@@ -48,6 +48,10 @@ func (b *EntityBuilder) WithID(id string) *EntityBuilder {
 	if b.err != nil || id == "" {
 		return b
 	}
+	if IsEphemeralEntityID(id) {
+		b.err = errEphemeralEntityID(id)
+		return b
+	}
 
 	entity, err := b.store.MemDBEntityByID(id, true)
 	if err != nil {
@@ -105,6 +109,13 @@ func (b *EntityBuilder) WithPolicies(policies []string) *EntityBuilder {
 	if b.err != nil {
 		return b
 	}
+	for _, policy := range policies {
+		if isReservedRootPolicy(policy) {
+			b.err = fmt.Errorf("policies cannot contain root")
+			return b
+		}
+	}
+
 	validatedPolicies := make([]string, 0, len(policies))
 	for _, policy := range policies {
 		canonicalPolicy, err := policyutil.ValidatePolicyName(policy)

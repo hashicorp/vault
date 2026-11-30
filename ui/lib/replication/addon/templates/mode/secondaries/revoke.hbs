@@ -35,11 +35,5 @@
     @disabledMessage={{unless this.id "A secondary ID is required perform revocation."}}
     @onConfirmAction={{action "onSubmit" "revoke-secondary" "primary" (hash id=this.id)}}
   />
-  <Hds::Button
-    @text="Cancel"
-    @color="secondary"
-    @route="mode.secondaries"
-    @model={{this.replicationMode}}
-    @disabled={{this.isRevoking}}
-  />
+  <Hds::Button @text="Cancel" @color="secondary" @route="mode.secondaries" @model={{this.replicationMode}} />
 </Hds::ButtonSet>

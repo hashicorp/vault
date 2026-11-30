@@ -6,7 +6,7 @@
 import EmberObject from '@ember/object';
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'vault/tests/helpers';
-import { render, click, fillIn, findAll, setupOnerror, waitFor } from '@ember/test-helpers';
+import { render, click, fillIn, find, findAll, setupOnerror, waitFor } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import { create } from 'ember-cli-page-object';
 import sinon from 'sinon';
@@ -15,8 +15,10 @@ import { format, startOfDay } from 'date-fns';
 import codemirror, { getCodeEditorValue, setCodeEditorValue } from 'vault/tests/helpers/codemirror';
 
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
+import { TTL_PICKER } from 'vault/tests/helpers/components/ttl-picker-selectors';
 import AuthMethodForm from 'vault/forms/auth/method';
 import Form from 'vault/forms/form';
+import FormField from 'vault/utils/forms/field';
 
 const component = create(formFields);
 
@@ -85,7 +87,7 @@ module('Integration | Component | form field', function (hooks) {
     setupOnerror((error) => {
       assert.strictEqual(
         error.message,
-        'Assertion Failed: Form is attempting to modify an ID. Ember-data does not allow this.',
+        'Assertion Failed: Form is attempting to modify an ID. Ids cannot be edited.',
         'throws assertion error when component attempts to modify an ID'
       );
     });
@@ -99,7 +101,7 @@ module('Integration | Component | form field', function (hooks) {
     setupOnerror((error) => {
       assert.strictEqual(
         error.message,
-        'Assertion Failed: Form is attempting to modify an ID. Ember-data does not allow this.',
+        'Assertion Failed: Form is attempting to modify an ID. Ids cannot be edited.',
         'throws assertion error when component attempts to modify an ID'
       );
     });
@@ -175,6 +177,92 @@ module('Integration | Component | form field', function (hooks) {
     assert.dom(GENERAL.inputByAttr('foo.bar')).hasValue('apple');
   });
 
+  test('it renders toggleButton as an accessible HDS toggle', async function (assert) {
+    this.setProperties({
+      attr: createAttr('foobar', 'boolean', {
+        editType: 'toggleButton',
+        label: 'Foo bar',
+        helperTextEnabled: 'Toggled on',
+        helperTextDisabled: 'Toggled off',
+      }),
+      model: EmberObject.create({}),
+      onChange: () => {},
+    });
+    await render(
+      hbs`<FormField @attr={{this.attr}} @model={{this.model}} @onChange={{this.onChange}} @disabled={{true}} />`
+    );
+    const input = GENERAL.toggleInput('toggle-foobar');
+    assert.dom(input).hasClass('hds-form-toggle__control', 'renders the HDS toggle');
+    assert.dom(input).hasAttribute('role', 'switch');
+    assert.dom(input).isDisabled('passes disabled through to the input');
+    assert
+      .dom(GENERAL.ttl.toggle('toggle-foobar'))
+      .hasAttribute('for', find(input).id, 'label is associated with the input');
+    assert.dom(GENERAL.ttl.toggle('toggle-foobar')).hasText('Foo bar');
+    assert
+      .dom(input)
+      .hasAttribute(
+        'aria-describedby',
+        find('[data-test-toggle-subtext]').id,
+        'input is described by the helper text'
+      );
+  });
+
+  test('it renders isOppositeValue toggleButton checked when the value is false', async function (assert) {
+    const [model] = await setup.call(
+      this,
+      createAttr('skip', 'boolean', {
+        editType: 'toggleButton',
+        isOppositeValue: true,
+        defaultValue: false,
+        helperTextEnabled: 'Toggle is on',
+        helperTextDisabled: 'Toggle is off',
+      })
+    );
+    assert.dom(GENERAL.toggleInput('toggle-skip')).isChecked('toggle is on when value is false');
+    assert.dom('[data-test-toggle-subtext]').hasText('Toggle is on');
+
+    await click(GENERAL.toggleInput('toggle-skip'));
+
+    assert.dom(GENERAL.toggleInput('toggle-skip')).isNotChecked();
+    assert.true(model.get('skip'), 'value is flipped to true');
+    assert.dom('[data-test-toggle-subtext]').hasText('Toggle is off');
+  });
+
+  test('it renders: optionalText', async function (assert) {
+    const [model, spy] = await setup.call(
+      this,
+      createAttr('foo', 'string', {
+        editType: 'optionalText',
+        label: 'Foo',
+        subText: 'Enter a value.',
+        docLink: '/docs',
+      })
+    );
+    const input = GENERAL.toggleInput('show-foo');
+    assert.dom(input).hasAttribute('role', 'switch');
+    assert.dom(input).isNotChecked();
+    assert.dom(GENERAL.ttl.toggle('show-foo')).hasText('Foo');
+    assert
+      .dom('[data-test-toggle-subtext]')
+      .hasText('Vault will use the engine default. See our documentation for help.');
+    assert.dom(GENERAL.inputByAttr('foo')).doesNotExist('text input is hidden when toggled off');
+
+    await click(GENERAL.ttl.toggle('show-foo'));
+
+    assert.dom(input).isChecked('clicking the label toggles the input');
+    assert.dom('[data-test-toggle-subtext]').hasText('Enter a value. See our documentation for help.');
+    assert.dom('label[for="foo"]').hasText('Foo', 'text input has accessible name');
+    await fillIn(GENERAL.inputByAttr('foo'), 'bar');
+    assert.strictEqual(model.get('foo'), 'bar');
+
+    await click(input);
+
+    assert.dom(GENERAL.inputByAttr('foo')).doesNotExist('text input is hidden when toggled off');
+    assert.strictEqual(model.get('foo'), null, 'value is cleared when toggled off');
+    assert.ok(spy.calledWith('foo', null), 'onChange called with null');
+  });
+
   test('it renders: editType file', async function (assert) {
     const subText = 'My subtext.';
     await setup.call(this, createAttr('foo', 'string', { editType: 'file', subText, docLink: '/docs' }));
@@ -243,6 +331,49 @@ module('Integration | Component | form field', function (hooks) {
     const expectedSeconds = `${3 * 3600}s`;
     assert.strictEqual(model.get('foo'), expectedSeconds);
     assert.ok(spy.calledWith('foo', expectedSeconds), 'onChange called with correct args');
+  });
+
+  test('it shows the TTL picker max error for a model that is not a Form', async function (assert) {
+    await setup.call(this, createAttr('foo', null, { editType: 'ttl', hideToggle: true, label: 'Max TTL' }));
+    await fillIn(TTL_PICKER.valueInputByLabel('Max TTL'), '9223372037');
+
+    assert
+      .dom(TTL_PICKER.error)
+      .hasText(
+        'Max TTL is too large. Maximum allowed value is 106,751 days.',
+        'picker reports the error live'
+      );
+  });
+
+  test('it shows a single max error for a TTL field on a Form', async function (assert) {
+    class TtlForm extends Form {
+      formFields = [new FormField('foo', undefined, { editType: 'ttl', hideToggle: true, label: 'Max TTL' })];
+    }
+    this.model = new TtlForm({});
+    this.attr = this.model.formFields[0];
+    await render(
+      hbs`<FormField @attr={{this.attr}} @model={{this.model}} @modelValidations={{this.modelValidations}} />`
+    );
+    await fillIn(TTL_PICKER.valueInputByLabel('Max TTL'), '9223372037');
+
+    // Pages that never render form validation (e.g. PKI tidy) still need the live message.
+    assert
+      .dom(TTL_PICKER.error)
+      .hasText(
+        'Max TTL is too large. Maximum allowed value is 106,751 days.',
+        'picker reports the error live'
+      );
+    assert.strictEqual(this.model.data.foo, '9223372037s', 'the value is still set on the form');
+
+    const { state } = this.model.toJSON();
+    this.set('modelValidations', state);
+    assert.dom(TTL_PICKER.error).doesNotExist('the picker defers to the form validation once it renders');
+    assert
+      .dom(GENERAL.validationErrorByAttr('foo'))
+      .hasText(
+        'Max TTL is too large. Maximum allowed value is 106,751 days.',
+        'form validation message renders once'
+      );
   });
 
   test('it renders: editType stringArray', async function (assert) {

@@ -1,5 +1,5 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
@@ -7,6 +7,7 @@ import Component from '@glimmer/component';
 import { service } from '@ember/service';
 import { task } from 'ember-concurrency';
 import { action } from '@ember/object';
+import { guidFor } from '@ember/object/internals';
 import { tracked } from '@glimmer/tracking';
 import { resolve } from 'rsvp';
 import { filterOptions, defaultMatcher } from 'ember-power-select/utils/group-utils';
@@ -63,6 +64,7 @@ export default class SearchSelect extends Component {
   @tracked selectedOptions = []; // array of selected options (initially set by @inputValue)
   @tracked dropdownOptions = []; // options that will render in dropdown, updates as selections are added/discarded
   @tracked allOptions = []; // both selected and unselected options, used for wildcard filter
+  fallbackId = `search-select-${guidFor(this)}`;
 
   constructor() {
     super(...arguments);
@@ -72,13 +74,18 @@ export default class SearchSelect extends Component {
     );
     if (this.args.models) {
       debug(
-        'DEVELOPER NOTICE: @models is deprecated as part of the Ember Data migration. Please use @options and pass array of items to render.'
+        'DEVELOPER NOTICE: @models is deprecated. Please use @options and pass array of items to render.'
       );
     }
   }
 
   get hidePowerSelect() {
     return this.selectedOptions.length >= this.args.selectLimit;
+  }
+
+  get effectiveId() {
+    // Return the provided id, or fall back to a generated fallbackId
+    return this.args.id || this.fallbackId;
   }
 
   get idKey() {
@@ -207,17 +214,29 @@ export default class SearchSelect extends Component {
   }
 
   /**
-   * Temporary method to maintain backwards compatibility with original Ember Data model query functionality
+   * Temporary method that fetches the options for each model type passed in the @models argument
    * The @models argument is deprecated and the remaining usages need to be converted to fetch options from the route and pass them via the @options arg
    */
   async fetchWithApiClient(modelType, backend) {
+    if (modelType === 'database/role') {
+      // The legacy database role query merged both lists even when one endpoint failed.
+      const [staticRoles, dynamicRoles] = await Promise.allSettled([
+        this.api.secrets.databaseListStaticRoles(backend, true),
+        this.api.secrets.databaseListRoles(backend, true),
+      ]);
+      if (staticRoles.status === 'rejected' && dynamicRoles.status === 'rejected') {
+        throw dynamicRoles.reason;
+      }
+      const keys = [...(staticRoles.value?.keys || []), ...(dynamicRoles.value?.keys || [])];
+      return keys.map((key) => ({ id: key, name: key }));
+    }
+
     const apiServicePath = {
       transform: 'secrets.transformListTransformations',
       'transform/alphabet': 'secrets.transformListAlphabets',
       'transform/template': 'secrets.transformListTemplates',
       'transform/role': 'secrets.transformListRoles',
       'database/connection': 'secrets.databaseListConnections',
-      'database/role': 'secrets.databaseListRoles',
       'identity/group': 'identity.groupListByName',
       'identity/entity': 'identity.entityListByName',
       'mfa-method': 'sys.systemListMfaMethod',

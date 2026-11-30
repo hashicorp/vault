@@ -32,19 +32,24 @@ jobs:
       pull-requests: read
     outputs:
       changed-files: ${{ steps.changed-files.outputs.changed-files }}
-      checkout-ref: ${{ steps.checkout.outputs.ref }}
+      checkout-ref: ${{ steps.checkout.outputs.sha }}
       compute-build: ${{ steps.metadata.outputs.compute-build }}
       compute-small: ${{ steps.metadata.outputs.compute-small }}
       compute-test-go: ${{ steps.metadata.outputs.compute-test-go }}
       compute-test-ui: ${{ steps.metadata.outputs.compute-test-ui }}
       go-tags: ${{ steps.metadata.outputs.go-tags }}
       # Space-separated Go module directories to test; empty means every module in go.work.
+      # The ci/all label forces every test job to run regardless of changed files, so it also
+      # disables the pipeline-only narrowing below.
       # Changes confined to tools/pipeline only need that module's tests because no other module
       # depends on it. go_modules ignores tools/pipeline and covers go.work and tools.sh (which pins
-      # gotestsum), so any of those tests everything.
+      # gotestsum), so any of those tests everything. We don't include tools/pipeline in go.work on
+      # CE branches so we can't select it there.
       go-test-modules: >-
         ${{
           (
+            !contains(fromJSON(steps.metadata.outputs.labels), 'ci/all') &&
+            steps.metadata.outputs.is-ent-branch == 'true' &&
             contains(fromJSON(steps.changed-files.outputs.changed-files).groups, 'pipeline') &&
             !contains(fromJSON(steps.changed-files.outputs.changed-files).groups, 'go_app') &&
             !contains(fromJSON(steps.changed-files.outputs.changed-files).groups, 'go_modules') &&
@@ -112,7 +117,10 @@ jobs:
     if: |
       needs.setup.outputs.is-ent-branch == 'true' &&
       (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
-      contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_autopilot')
+      (
+        contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
+        contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_autopilot')
+      )
     needs: setup
     permissions:
       id-token: write
@@ -171,13 +179,18 @@ jobs:
           source-versions: ${{ env.VAULT_SOURCE_VERSIONS }}
 
   test-go:
-    # Run Go tests if the vault app changed
+    # Run Go tests if the vault app changed. We only test tools/pipeline on enterprise branches since
+    # it's not in go.work on CE branches.
     if: |
+      contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_app') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_tests') ||
-      contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline') ||
+      (
+        needs.setup.outputs.is-ent-branch == 'true' &&
+        contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline')
+      ) ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ci')
     name: Run Go tests
     needs: setup
@@ -200,7 +213,7 @@ jobs:
       name: standard
       runs-on: ${{ needs.setup.outputs.compute-test-go }}
       runs-on-small: ${{ needs.setup.outputs.compute-small }}
-      test-timing-cache-key: go-test-timing-standard-${{ needs.setup.outputs.is-ent-branch && 'ent' || 'ce' }}
+      test-timing-cache-key: go-test-timing-standard-${{ needs.setup.outputs.is-ent-branch == 'true' && 'ent' || 'ce' }}
       # Test runners cannot be less than 2.
       total-runners: ${{ needs.setup.outputs.go-test-modules == '' && '16' || '2' }}
     secrets: inherit
@@ -208,6 +221,7 @@ jobs:
   test-go-testonly:
     # Run Go tests tagged with "testonly" if the vault app changed
     if: |
+      contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_app') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain') ||
@@ -238,15 +252,20 @@ jobs:
 
   test-go-race:
     # Run Go test with the data race detector enabled if the vault app changed and we're out of
-    # drafts mode.
+    # drafts mode. We only test tools/pipeline on enterprise branches since it's not in go.work on
+    # CE branches.
     if: |
       needs.setup.outputs.is-draft == 'false' &&
       (
+        contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_app') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_tests') ||
-        contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline') ||
+        (
+          needs.setup.outputs.is-ent-branch == 'true' &&
+          contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline')
+        ) ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ci')
       )
     name: Run Go tests with data race detection
@@ -272,7 +291,7 @@ jobs:
       modules: ${{ needs.setup.outputs.go-test-modules }}
       runs-on: ${{ needs.setup.outputs.compute-test-go }}
       runs-on-small: ${{ needs.setup.outputs.compute-small }}
-      test-timing-cache-key: go-test-timing-race-${{ needs.setup.outputs.is-ent-branch && 'ent' || 'ce' }}
+      test-timing-cache-key: go-test-timing-race-${{ needs.setup.outputs.is-ent-branch == 'true' && 'ent' || 'ce' }}
       # Test runners cannot be less than 2.
       total-runners: ${{ needs.setup.outputs.go-test-modules == '' && '16' || '2' }}
     secrets: inherit
@@ -283,6 +302,7 @@ jobs:
     # and our trigger is a merge to main or releases/* or if the 'fips' label is present on a PR.
     if: |
       (
+        contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_app') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
         contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain') ||
@@ -325,6 +345,7 @@ jobs:
     needs: setup
     if: |
       contains(needs.setup.outputs.labels, 'ui') ||
+      contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ui') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ci') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'ui')
@@ -354,6 +375,7 @@ jobs:
     # The pipeline tool doesn't know about Vault, so each step catches its
     # failure and explains how to fix it in Vault.
     if: |
+      contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_app') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_tests') ||
@@ -372,6 +394,10 @@ jobs:
       # outside the main module, so these must build against the released versions of the workspace
       # modules they require rather than replacing them with the code on the branch.
       PUBLISHED_GO_MODULES: api api/auth/* sdk
+      # Module directories that we keep out of go.work on CE branches. tools/pipeline has private
+      # requirements so we have to leave it out to make workspace mode go commands, including
+      # 'make go-mod-download', work without private module access.
+      EXCLUDED_GO_MODULES: ${{ needs.setup.outputs.is-ent-branch != 'true' && 'tools/pipeline' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,6 +437,7 @@ jobs:
         if: |
           !cancelled() && steps.install-tools.outcome == 'success' &&
           (
+            contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
             contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
             contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline') ||
             contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ci')
@@ -419,23 +446,28 @@ jobs:
           set -euo pipefail
           # read doesn't expand globs, so the patterns reach the pipeline tool as written.
           read -r -a published <<< "$PUBLISHED_GO_MODULES"
-          published_flags=()
+          check_flags=()
           for pattern in "${published[@]}"; do
-            published_flags+=(--published "$pattern")
+            check_flags+=(--published "$pattern")
+          done
+          read -r -a excluded <<< "$EXCLUDED_GO_MODULES"
+          for dir in "${excluded[@]}"; do
+            check_flags+=(--excluded "$dir")
           done
           if pipeline go check workspace ${{ runner.debug && '--log debug' || '' }} \
-            "${published_flags[@]}" --format markdown | tee -a "$GITHUB_STEP_SUMMARY"; then
+            "${check_flags[@]}" --format markdown | tee -a "$GITHUB_STEP_SUMMARY"; then
             exit 0
           fi
 
           # The fix depends on each problem, so list them in the annotation too. Rerunning is cheap:
           # the check only reads go.work and go.mod files.
-          problems=$(pipeline go check workspace "${published_flags[@]}" --format json 2> /dev/null |
+          problems=$(pipeline go check workspace "${check_flags[@]}" --format json 2> /dev/null |
             jq -r '.violations[]? | "- \(.module): \(.detail)"' || true)
           what_to_do=$(cat <<'EOF'
           Fix each problem by its kind:
 
           - "is committed but go.work has no 'use ...'": add the module to the workspace with `go work use ./<dir>`, or delete the stray go.mod.
+          - "is excluded but it's in go.work": we keep the modules in EXCLUDED_GO_MODULES (.github/workflows/ci.yml) out of go.work on CE branches because they have private requirements. Run the `go work edit -dropuse` command in the problem to remove it.
           - "requires ... without a replace" or "replace ... resolves to ...": modules that aren't published must build against this branch's code of the workspace modules they require. Add the replace that the problem names to the module's go.mod, then run `make go-mod-tidy`.
           - "published module replaces ...": other projects import the published modules (PUBLISHED_GO_MODULES in .github/workflows/ci.yml) and Go ignores their replace directives, so they must build against released versions. Run `go mod edit -dropreplace=<module>` in the published module's directory, then `make go-mod-tidy`. If it needs a change that isn't released yet, release the module it requires first, then require that version with `GOWORK=off go get <module>@<version>`.
 
@@ -524,6 +556,49 @@ jobs:
           annotation=$(printf '%s\n\nWhat to do:\n%s' "$problem" "$what_to_do")
           annotation=${annotation//'%'/'%25'}
           echo "::error title=Published Go modules don't build with this branch::${annotation//$'\n'/%0A}"
+          exit 1
+      - name: Check that vault-client doesn't depend on the root module
+        # From 2.2 the enterprise vault-client builds without the server, so neither it nor its
+        # tests may use the root github.com/hashicorp/vault module. Older and CE branches still
+        # allow it, so the step checks the branch itself and does nothing there.
+        if: ${{ !cancelled() && steps.install-tools.outcome == 'success' && needs.setup.outputs.is-ent-branch == 'true' }}
+        env:
+          # Credentials only for this step: listing may fetch modules the cache lacks.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://user:${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          root=github.com/hashicorp/vault
+          version=$(cat version/VERSION 2> /dev/null || true)
+          if [ -z "$version" ] || [ "$(printf '%s\n' 2.2.0 "${version%%-*}" | sort -V | head -n1)" != 2.2.0 ]; then
+            echo "Skipping: version/VERSION is '${version}', and the boundary applies from 2.2.0."
+            exit 0
+          fi
+
+          cd command/client
+          problems=$(go mod edit -json | jq -r --arg root "$root" '
+            (.Require // [] | .[] | select(.Path == $root) | "go.mod requires \(.Path)"),
+            (.Replace // [] | .[] | select(.Old.Path == $root) | "go.mod replaces \(.Old.Path)")')
+          # Without the go.mod require, go list fails on a root import, so its error is a problem too.
+          if ! pkgs=$(go list -deps -test -tags enterprise \
+            -f '{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}' ./... 2>&1); then
+            problems+=$'\n'"go list failed: ${pkgs}"
+          else
+            problems+=$'\n'$(awk -v root="$root" '$2 == root { print "imports " $1 }' <<< "$pkgs")
+          fi
+          problems=$(sed -e '/^$/d' -e 's/^/- /' <<< "$problems")
+          if [ -z "$problems" ]; then
+            echo "vault-client doesn't depend on ${root}."
+            exit 0
+          fi
+
+          what_to_do="vault-client and its tests must not use the root ${root} module. Move the code they need into command/base, internalshared or another module that doesn't require the root module, or move the command or test to command/server. To reproduce, run 'GOWORK=off go list -deps -test -tags enterprise ./...' in command/client."
+          printf '# vault-client module boundary\n\n%s\n\n### What to do\n\n%s\n' "$problems" "$what_to_do" >> "$GITHUB_STEP_SUMMARY"
+          annotation=$(printf 'Problems:\n%s\n\nWhat to do:\n%s' "$problems" "$what_to_do")
+          annotation=${annotation//'%'/'%25'}
+          echo "::error title=vault-client depends on the root module::${annotation//$'\n'/%0A}"
           exit 1
       - name: Check that the Go tests cover every module
         # The Go test jobs split the packages that 'pipeline go list packages' lists across runners,
@@ -666,8 +741,10 @@ jobs:
           url: ${{ steps.vault-auth.outputs.addr }}
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
+          exportEnv: false
           secrets: |
             kv/data/github/${{ github.repository }}/slack feed-vault-ci-official-webhook-url | slackbot-webhook-url;
+            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
       - id: slackbot-webhook-url
         run: echo "slackbot-webhook-url=${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.FEED_VAULT_CI_OFFICIAL_WEBHOOK_URL || steps.secrets.outputs.slackbot-webhook-url }}" >> "$GITHUB_OUTPUT"
       - if: |
@@ -771,6 +848,49 @@ jobs:
           RESULT: ${{ steps.status.outputs.result }}
           TABLE_DATA: ${{ steps.prepare-failure-summary.outputs.table-test-results }}
         run: ./.github/scripts/report-ci-status.sh
+      # Our runners sometimes disconnect and leave behind failed jobs that never got to finish. If
+      # that happens we want to rerun the failed jobs, but Github won't rerun a run that's still in
+      # progress. Instead we'll ask rerun-disconnected-ci.yml to wait for us to finish and rerun them
+      # for us. We only do this on the first attempt so we don't keep rerunning jobs forever, and
+      # we never let it fail the workflow.
+      - if: |
+          !cancelled() &&
+          needs.setup.outputs.is-fork == 'false' &&
+          fromJSON(github.run_attempt) < 2 &&
+          contains(needs.*.result, 'failure')
+        id: set-up-pipeline
+        name: Set up the pipeline tool
+        uses: ./.github/actions/set-up-pipeline
+        with:
+          github-token: ${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+        continue-on-error: true
+      - if: |
+          !cancelled() &&
+          steps.set-up-pipeline.outcome == 'success'
+        id: disconnected-jobs
+        name: Check for runner disconnects
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          pipeline github list disconnected-jobs ${{ runner.debug && '--log debug' || '' }} '${{ github.run_id }}' \
+            --owner '${{ github.repository_owner }}' \
+            --repo '${{ github.event.repository.name }}' \
+            --attempt '${{ github.run_attempt }}' \
+            --github-output \
+            --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
+      - if: |
+          !cancelled() &&
+          steps.disconnected-jobs.outcome == 'success' &&
+          fromJSON(steps.disconnected-jobs.outputs.disconnected-jobs).suspected_disconnect
+        name: Rerun failed jobs after we finish
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
+        with:
+          token: ${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          event-type: rerun-disconnected-ci
+          client-payload: '{"run_id": "${{ github.run_id }}", "run_attempt": "${{ github.run_attempt }}", "ref": ${{ toJSON(github.head_ref || github.ref_name) }}}'
+        continue-on-error: true
       - if: always() && steps.status.outputs.result != 'success'
         name: Check for failed status
         run: |

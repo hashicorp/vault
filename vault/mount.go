@@ -1727,7 +1727,7 @@ func (c *Core) setupMounts(ctx context.Context) error {
 		// Mount the backend
 		err = c.router.Mount(backend, entry.Path, entry, view)
 		if err != nil {
-			c.logger.Error("failed to mount entry", "path", entry.Path, "error", err)
+			c.logger.Error("failed to mount entry", "path", entry.Path, "namespace_id", entry.NamespaceID, "error", err)
 			return errLoadMountsFailed
 		}
 
@@ -1737,12 +1737,13 @@ func (c *Core) setupMounts(ctx context.Context) error {
 			localEntry := entry
 			c.postUnsealFuncs = append(c.postUnsealFuncs, func() {
 				postUnsealLogger := c.logger.With("type", localEntry.Type, "version", localEntry.RunningVersion, "path", localEntry.Path)
+				// A skipped backend may later be recovered by a plugin reload.
+				if !strutil.StrListContains(singletonMounts, localEntry.Type) {
+					view.setReadOnlyErr(origReadOnlyErr)
+				}
 				if backend == nil {
 					postUnsealLogger.Error("skipping initialization for nil backend", "path", localEntry.Path)
 					return
-				}
-				if !strutil.StrListContains(singletonMounts, localEntry.Type) {
-					view.setReadOnlyErr(origReadOnlyErr)
 				}
 
 				nsActiveContext := namespace.ContextWithNamespace(c.activeContext, localEntry.Namespace())
@@ -1803,6 +1804,7 @@ func (c *Core) unloadMounts(ctx context.Context) error {
 	c.mounts = nil
 	c.router.reset()
 	c.systemBarrierView = nil
+	c.agentRegistry = nil
 	return nil
 }
 

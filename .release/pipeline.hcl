@@ -1,5 +1,54 @@
-# Copyright IBM Corp. 2016, 2025
-# SPDX-License-Identifier: BUSL-1.1
+// Copyright IBM Corp. 2016, 2026
+// SPDX-License-Identifier: BUSL-1.1
+
+// Configure our branch synchronization policies. Select a policy with the
+// `--sync-policy <name>` flag on `pipeline github sync branch`,
+// `pipeline git check changed-files`, `pipeline github check changed-files`, or
+// `pipeline github list changed-files`. We use the "ce" policy when we sync our
+// enterprise branches to hashicorp/vault, in our pre-push hook when pushing to
+// community edition branches, and in our build workflow on pull requests
+// against community edition branches.
+//
+// If you're modifying a policy you can verify it against the history of a
+// branch with `pipeline git check changed-files --branch <branch> --sync-policy <name>`.
+sync {
+  policy "ce" {
+    // Fail if any file in the history of the branch is in one of these groups.
+    // These are added to any groups that are passed with --disallowed-groups.
+    disallowed_groups = ["enterprise"]
+
+    // Don't fail the sync because they disallowed files exist. We know these
+    // are classified as enterprise but they exist on CE branches for one reason
+    // or another.
+    //
+    // Only exact paths are supported. We don't support matchers here on purpose
+    // so that new files in these directories will still fail the check.
+    exempt_from_disallowed_groups = [
+      // These exist on CE branches to please Github Actions.
+      joinpath(".github", "workflows", "build-artifacts-ent.yml"),
+      joinpath(".github", "workflows", "backport-automation-ent.yml"),
+      joinpath(".github", "workflows", "test-run-enos-scenario-cloud.yml"),
+
+      // These files are enterprise only but they were merged and synced to CE
+      // before we classified them that way. We can't rewrite the history of CE
+      // branches so we exempt them from the disallowed groups check. They're
+      // still in their groups so we'll continue to exclude them from CE backports.
+      joinpath(".bob-review", ".gitkeep"),
+      joinpath(".bob", "enos-test-automation.md"),
+      joinpath(".github", "copilot-instructions.md"),
+      joinpath(".github", "instructions", "generic", "code_comments.instructions.md"),
+      joinpath(".github", "instructions", "generic", "ember_general.instructions.md"),
+      joinpath(".github", "instructions", "generic", "ember_hbs.instructions.md"),
+      joinpath(".github", "instructions", "generic", "ember_js.instructions.md"),
+      joinpath(".github", "instructions", "generic", "ember_styles.instructions.md"),
+      joinpath(".github", "instructions", "generic", "ember_tests.instructions.md"),
+      joinpath(".github", "instructions", "generic", "golang.instructions.md"),
+      joinpath(".github", "instructions", "generic", "golang_tests.instructions.md"),
+      joinpath(".github", "instructions", "generic", "testing.instructions.md"),
+      joinpath(".github", "instructions", "index.md"),
+    ]
+  }
+}
 
 // Configure our changed-files detection for the pipeline utility. Here we define
 // how we wish to group the files in the repository. We use this group metadata
@@ -37,6 +86,19 @@ changed_files {
 
   // The "automation_github" graup tracks all Github actions automation.
   group "automation_github" {
+    ignore {
+      file = [
+        joinpath(".github", "workflows", "build-plugin-ent.yml"),
+        joinpath(".github", "workflows", "plugin-promote-ent.yml"),
+        joinpath(".github", "workflows", "plugin-tag-and-release-ent.yml"),
+      ]
+    }
+
+    ignore {
+      base_dir         = [joinpath(".github", "workflows")]
+      base_name_prefix = ["build-vault-plugin-"]
+    }
+
     match {
       base_dir = [
         joinpath(".github", "workflows"),
@@ -70,17 +132,6 @@ changed_files {
     }
   }
 
-  // The "automation_ui" group tracks UI-related automation workflows.
-  group "automation_ui" {
-    match {
-      base_dir = [joinpath(".github", "workflows")]
-      base_name = [
-        "gen-diff-spec.yml",
-        "ui-client-update.yml",
-      ]
-    }
-  }
-
   // ----------------------------------------------------------------------------
   // Build
   // ----------------------------------------------------------------------------
@@ -109,6 +160,7 @@ changed_files {
       base_name = [
         "ci-helper.sh",
         "Dockerfile",
+        "Dockerfile-client-ent",
         "Dockerfile-ent",
         "Dockerfile-ent-hsm",
         "Makefile",
@@ -173,6 +225,10 @@ changed_files {
 
   // The "config" group tracks build and pipeline configuration files.
   group "config" {
+    ignore {
+      contains = [joinpath(".release", "vault-plugin-")]
+    }
+
     match {
       base_name = [
         "Makefile",
@@ -253,36 +309,21 @@ changed_files {
     }
   }
 
+  // Group membership is additive, but ignores apply within each block. Keep
+  // docs-cms and docs separate so the CE filename exclusions below cannot
+  // expose vendored context such as auth-cert.md.
+  group "enterprise" {
+    match {
+      base_dir = ["docs-cms", "docs"]
+    }
+  }
+
   // The "enterprise" group tracks our files that ought to exist in only in the
   // enterprise endition. It is arguably the most important grouping
   // configuration in this repository. Among other things, this is how we
   // enforce that no enterprise files make it into CE branches or repositories
   // with out automated tooling.
   group "enterprise" {
-    // Ignore some files that would otherwise match our filters but exist in
-    // some fashion on enterprise branches for reasons we cannot control.
-    ignore {
-      file = [
-        # These exist on CE branches to please Github Actions.
-        joinpath(".github", "workflows", "build-artifacts-ent.yml"),
-        joinpath(".github", "workflows", "backport-automation-ent.yml"),
-        joinpath(".github", "workflows", "test-run-enos-scenario-cloud.yml"),
-        # These were merged and synced before we had bob/copilot/agents classified
-        # as ent only.
-        joinpath(".bob", "enos-test-automation.md"),
-        joinpath(".github", "instructions", "generic", "code_comments.instructions.md"),
-        joinpath(".github", "instructions", "generic", "ember_general.instructions.md"),
-        joinpath(".github", "instructions", "generic", "ember_hbs.instructions.md"),
-        joinpath(".github", "instructions", "generic", "ember_js.instructions.md"),
-        joinpath(".github", "instructions", "generic", "ember_styles.instructions.md"),
-        joinpath(".github", "instructions", "generic", "ember_tests.instructions.md"),
-        joinpath(".github", "instructions", "generic", "golang.instructions.md"),
-        joinpath(".github", "instructions", "generic", "golang_tests.instructions.md"),
-        joinpath(".github", "instructions", "generic", "testing.instructions.md"),
-        joinpath(".github", "instructions", "index.md"),
-      ]
-    }
-
     // Ignore whole directories where no enterprise only code should ever exist.
     ignore {
       base_dir = [
@@ -332,12 +373,14 @@ changed_files {
     match {
       base_dir = [
         "vault_ent",
+        joinpath("command", "client", "cmd"),
         joinpath("scripts", "dev", "hsm"),
         joinpath("scripts", "testing"),
         joinpath("specs"),
         joinpath(".release", "ibm-pao"),
         // Internal developer tooling that must not sync to CE
         ".bob",
+        ".bob-review",
         ".opencode",
         ".agents",
         joinpath("ui", ".agents"),
@@ -349,11 +392,22 @@ changed_files {
 
     match {
       base_name = [
+        "Dockerfile-client-ent",
         "Dockerfile-ent",
         "Dockerfile-ent-hsm",
+        "Dockerfile-plugin-ent",
         "AGENTS.md",
         "opencode.json",
         ".mcp.json",
+        "copilot-instructions.md",
+      ]
+    }
+
+    // Plugin release configuration and builds are released only from enterprise.
+    match {
+      contains = [
+        joinpath(".release", "vault-plugin-"),
+        joinpath("version", "vault-plugin-"),
       ]
     }
 
@@ -425,7 +479,6 @@ changed_files {
         "go.mod",
         "go.sum",
         "go.work",
-        "go.work.sum",
       ]
     }
 
@@ -540,6 +593,19 @@ changed_files {
 
   // The "quality_actions" group tracks GitHub Actions linting.
   group "quality_actions" {
+    ignore {
+      file = [
+        joinpath(".github", "workflows", "build-plugin-ent.yml"),
+        joinpath(".github", "workflows", "plugin-promote-ent.yml"),
+        joinpath(".github", "workflows", "plugin-tag-and-release-ent.yml"),
+      ]
+    }
+
+    ignore {
+      base_dir         = [joinpath(".github", "workflows")]
+      base_name_prefix = ["build-vault-plugin-"]
+    }
+
     match {
       base_dir = [
         joinpath(".github", "workflows"),
@@ -553,6 +619,401 @@ changed_files {
     }
   }
 
+
+  // ----------------------------------------------------------------------------
+  // Plugins
+  // ----------------------------------------------------------------------------
+
+  // The "plugin_build" group tracks the shared plugin build and release
+  // workflows and Dockerfile. Each "plugin_<name>" group below tracks one
+  // plugin's release configuration and will expand to include its source
+  // directory when the source moves here. All plugin files are also in
+  // "enterprise" and are never backported to CE.
+  group "plugin_build" {
+    match {
+      file = [
+        joinpath(".github", "workflows", "build-plugin-ent.yml"),
+        joinpath(".github", "workflows", "plugin-promote-ent.yml"),
+        joinpath(".github", "workflows", "plugin-tag-and-release-ent.yml"),
+        "Dockerfile-plugin-ent",
+      ]
+    }
+  }
+
+  group "plugin_auth_alicloud" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-alicloud"),
+        joinpath("version", "vault-plugin-auth-alicloud"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-alicloud-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_azure" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-azure"),
+        joinpath("version", "vault-plugin-auth-azure"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-azure-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_cf" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-cf"),
+        joinpath("version", "vault-plugin-auth-cf"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-cf-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_gcp" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-gcp"),
+        joinpath("version", "vault-plugin-auth-gcp"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-gcp-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_jwt" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-jwt"),
+        joinpath("version", "vault-plugin-auth-jwt"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-jwt-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_kerberos" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-kerberos"),
+        joinpath("version", "vault-plugin-auth-kerberos"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-kerberos-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_kubernetes" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-kubernetes"),
+        joinpath("version", "vault-plugin-auth-kubernetes"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-kubernetes-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_oci" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-oci"),
+        joinpath("version", "vault-plugin-auth-oci"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-oci-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_okta" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-auth-okta"),
+        joinpath("version", "vault-plugin-auth-okta"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-auth-okta-ent.yml")]
+    }
+  }
+
+  group "plugin_auth_saml" {
+    match {
+      base_dir = [joinpath("version", "vault-plugin-auth-saml")]
+    }
+  }
+
+  group "plugin_database_couchbase" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-database-couchbase"),
+        joinpath("version", "vault-plugin-database-couchbase"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-database-couchbase-ent.yml")]
+    }
+  }
+
+  group "plugin_database_elasticsearch" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-database-elasticsearch"),
+        joinpath("version", "vault-plugin-database-elasticsearch"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-database-elasticsearch-ent.yml")]
+    }
+  }
+
+  group "plugin_database_mongodbatlas" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-database-mongodbatlas"),
+        joinpath("version", "vault-plugin-database-mongodbatlas"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-database-mongodbatlas-ent.yml")]
+    }
+  }
+
+  group "plugin_database_oracle" {
+    match {
+      base_dir = [joinpath("version", "vault-plugin-database-oracle")]
+    }
+  }
+
+  group "plugin_database_redis" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-database-redis"),
+        joinpath("version", "vault-plugin-database-redis"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-database-redis-ent.yml")]
+    }
+  }
+
+  group "plugin_database_redis_elasticache" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-database-redis-elasticache"),
+        joinpath("version", "vault-plugin-database-redis-elasticache"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-database-redis-elasticache-ent.yml")]
+    }
+  }
+
+  group "plugin_database_snowflake" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-database-snowflake"),
+        joinpath("version", "vault-plugin-database-snowflake"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-database-snowflake-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_ad" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-ad"),
+        joinpath("version", "vault-plugin-secrets-ad"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-ad-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_alicloud" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-alicloud"),
+        joinpath("version", "vault-plugin-secrets-alicloud"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-alicloud-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_azure" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-azure"),
+        joinpath("version", "vault-plugin-secrets-azure"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-azure-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_gcp" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-gcp"),
+        joinpath("version", "vault-plugin-secrets-gcp"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-gcp-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_gcpkms" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-gcpkms"),
+        joinpath("version", "vault-plugin-secrets-gcpkms"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-gcpkms-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_keymgmt" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-keymgmt"),
+        joinpath("version", "vault-plugin-secrets-keymgmt"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-keymgmt-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_kmip" {
+    match {
+      base_dir = [joinpath("version", "vault-plugin-secrets-kmip")]
+    }
+  }
+
+  group "plugin_secrets_kubernetes" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-kubernetes"),
+        joinpath("version", "vault-plugin-secrets-kubernetes"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-kubernetes-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_kv" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-kv"),
+        joinpath("version", "vault-plugin-secrets-kv"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-kv-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_mongodbatlas" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-mongodbatlas"),
+        joinpath("version", "vault-plugin-secrets-mongodbatlas"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-mongodbatlas-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_openldap" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-openldap"),
+        joinpath("version", "vault-plugin-secrets-openldap"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-openldap-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_os" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-os"),
+        joinpath("version", "vault-plugin-secrets-os"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-os-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_terraform" {
+    match {
+      base_dir = [
+        joinpath(".release", "vault-plugin-secrets-terraform"),
+        joinpath("version", "vault-plugin-secrets-terraform"),
+      ]
+    }
+
+    match {
+      file = [joinpath(".github", "workflows", "build-vault-plugin-secrets-terraform-ent.yml")]
+    }
+  }
+
+  group "plugin_secrets_transform" {
+    match {
+      base_dir = [joinpath("version", "vault-plugin-secrets-transform")]
+    }
+  }
 
   // ----------------------------------------------------------------------------
   // Releases
@@ -598,14 +1059,6 @@ changed_files {
   // ----------------------------------------------------------------------------
   // Security
   // ----------------------------------------------------------------------------
-
-  // The "security_scanner" group tracks general security scanning workflows.
-  group "security_scanner" {
-    match {
-      base_dir  = [joinpath(".github", "workflows")]
-      base_name = ["security-scan.yml"]
-    }
-  }
 
   // The "security_zap" group tracks OWASP ZAP security scanning.
   group "security_zap" {

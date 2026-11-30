@@ -6,6 +6,7 @@ package billing
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,11 @@ const (
 
 	// AttributionConfigPath is the storage key for the attribution retention configuration.
 	AttributionConfigPath = "attribution_config"
+
+	// ConsumptionLimitsPath is the storage key, relative to the billing sub view, of the single
+	// JSON entry holding every configured billing limit. It sits under LocalPrefix so
+	// that the entry is cluster-local and excluded from performance replication.
+	ConsumptionLimitsPath = LocalPrefix + "limits"
 
 	BillingWriteInterval = 10 * time.Minute
 	// pluginCountsSendTimeout is the timeout for sending plugin counts to the active node
@@ -111,9 +117,7 @@ const (
 var BillingMonthStorageFormat = "%s%d/%02d/%s" // e.g replicated/2026/01/maxKvCounts/
 
 type ConsumptionBilling struct {
-	// BillingStorageLock controls access to the billing storage paths
-	BillingStorageLock sync.RWMutex
-
+	MetricLocks           MetricLocks
 	BillingConfig         BillingConfig
 	SecretEngineCounts    SecretEngineCounts
 	Logger                log.Logger
@@ -122,6 +126,18 @@ type ConsumptionBilling struct {
 	// KmipSeenEnabledThisMonth tracks whether KMIP has been enabled during the current billing month.
 	// This is used to avoid scanning all mounts every 10 minutes for KMIP billing detection.
 	KmipSeenEnabledThisMonth atomic.Bool
+
+	// RefreshInProgress is held while billing metrics are being refreshed (mount table
+	// scan and storage updates). API requests use TryLock so concurrent refresh_data=true
+	// requests skip starting a redundant scan.
+	RefreshInProgress sync.Mutex
+}
+
+// MetricLocks maintains one read/write lock per billing metric key and
+// is ready to use at its zero value.
+type MetricLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.RWMutex
 }
 
 type BillingConfig struct {
@@ -135,6 +151,28 @@ type BillingConfig struct {
 	// OnMetricsSent is called in tests to observe the proto that would be sent
 	// to the control hub. It is never set in production.
 	OnMetricsSent func([]byte, error)
+}
+
+// LimitableMetrics lists the billing overview metric names that a limit can be
+// set on. It is every metric reported by sys/billing/overview except kmip, which
+// is a boolean flag rather than a quantity. A test keeps this list in sync with
+// the overview, so adding a metric to the overview requires updating it here.
+var LimitableMetrics = []string{
+	"static_secrets",
+	"dynamic_roles",
+	"auto_rotated_roles",
+	"external_plugins",
+	"data_protection_calls",
+	"pki_units",
+	"managed_keys",
+	"ssh_units",
+	"id_token_units",
+	"external_ca_pki_units",
+}
+
+// IsLimitableMetric reports whether a limit can be set on the named metric.
+func IsLimitableMetric(metric string) bool {
+	return slices.Contains(LimitableMetrics, metric)
 }
 
 func GetMonthlyBillingMetricPath(localPrefix string, now time.Time, billingMetric string) string {
@@ -351,4 +389,24 @@ func (s *ConsumptionBilling) GetParentNamespaceID(nsPath string) string {
 		return ""
 	}
 	return s.ParentNamespaceIDFunc(nsPath)
+}
+
+// LockForMetric returns the lock guarding the given billing metric, creating
+// it on first use. Metrics prefixed with RoleHWMCountsHWM share one lock.
+func (r *MetricLocks) LockForMetric(metric string) *sync.RWMutex {
+	// Role attribution sub-types (e.g. "maxRoleCounts/aws_dynamic") are protected
+	// by the parent role lock ("maxRoleCounts/").
+	if strings.HasPrefix(metric, RoleHWMCountsHWM) {
+		metric = RoleHWMCountsHWM
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.locks == nil {
+		r.locks = make(map[string]*sync.RWMutex)
+	}
+	if r.locks[metric] == nil {
+		r.locks[metric] = &sync.RWMutex{}
+	}
+	return r.locks[metric]
 }

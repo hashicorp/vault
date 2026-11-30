@@ -30,6 +30,7 @@ import (
 	"github.com/hashicorp/vault/api"
 	base "github.com/hashicorp/vault/command/base"
 	"github.com/hashicorp/vault/command/client/agentproxyshared"
+	"github.com/hashicorp/vault/command/client/agentproxyshared/tpmattest"
 	"github.com/hashicorp/vault/command/client/auth"
 	proxyConfig "github.com/hashicorp/vault/command/client/proxy/config"
 	"github.com/hashicorp/vault/command/client/winsvc"
@@ -101,14 +102,14 @@ func (c *ProxyCommand) Synopsis() string {
 
 func (c *ProxyCommand) Help() string {
 	helpText := `
-Usage: vault proxy [options]
+Usage: ` + c.BinaryName + ` proxy [options]
 
   This command starts a Vault Proxy that can perform automatic authentication
   in certain environments.
 
   Start a proxy with a configuration file:
 
-      $ vault proxy -config=/etc/vault/config.hcl
+      $ ` + c.BinaryName + ` proxy -config=/etc/vault/config.hcl
 
   For a full list of examples, please see the documentation.
 
@@ -267,7 +268,7 @@ func (c *ProxyCommand) Run(args []string) int {
 		// configuration, but we should still let the user know.
 		serverVersion := serverHealth.Version
 		proxyVersion := version.GetVersion().VersionNumber()
-		if serverVersion != proxyVersion {
+		if !IsCompatibleVersion(proxyVersion, serverVersion) {
 			c.UI.Info("==> Note: Vault Proxy version does not match Vault server version. " +
 				fmt.Sprintf("Vault Proxy version: %s, Vault server version: %s", proxyVersion, serverVersion))
 		}
@@ -352,7 +353,15 @@ func (c *ProxyCommand) Run(args []string) int {
 			MountPath: config.AutoAuth.Method.MountPath,
 			Config:    config.AutoAuth.Method.Config,
 		}
-		method, err = agentproxyshared.GetAutoAuthMethodFromConfig(config.AutoAuth.Method.Type, authConfig, config.Vault.Address)
+		tlsCfg := &api.TLSConfig{
+			CACert:        c.config.Vault.CACert,
+			CAPath:        c.config.Vault.CAPath,
+			ClientCert:    c.config.Vault.ClientCert,
+			ClientKey:     c.config.Vault.ClientKey,
+			TLSServerName: c.config.Vault.TLSServerName,
+			Insecure:      c.config.Vault.TLSSkipVerify,
+		}
+		method, err = agentproxyshared.GetAutoAuthMethodFromConfig(config.AutoAuth.Method.Type, authConfig, config.Vault.Address, tlsCfg)
 		if err != nil {
 			c.UI.Error(fmt.Sprintf("Error creating %s auth method: %v", config.AutoAuth.Method.Type, err))
 			return 1
@@ -542,6 +551,7 @@ func (c *ProxyCommand) Run(args []string) int {
 	invalidTokenErrCh := make(chan error)
 	var ah *auth.AuthHandler
 	var ss *sink.SinkServer
+	var tpmas tpmattest.RunnableClient
 	if method != nil {
 		// Auth Handler is going to set its own retry values, so we want to
 		// work on a copy of the client to not affect other subsystems.
@@ -585,6 +595,17 @@ func (c *ProxyCommand) Run(args []string) int {
 			Client:        ahClient,
 			ExitAfterAuth: config.ExitAfterAuth,
 		})
+	}
+
+	if len(config.TPMCerts) > 0 {
+		tpmas, err = tpmattest.NewServer(&tpmattest.ServerConfig{
+			Logger:   c.logger.Named("tpmattest.server"),
+			TPMCerts: config.TPMCerts,
+		})
+		if err != nil {
+			c.logger.Error("could not create tpm attestation server", "error", err)
+			return 1
+		}
 	}
 
 	var listeners []net.Listener
@@ -794,6 +815,18 @@ func (c *ProxyCommand) Run(args []string) int {
 				leaseCache.SetShuttingDown(true)
 			}
 			cancelFunc()
+		})
+	}
+
+	if tpmas != nil {
+		g.Add(func() error {
+			return tpmas.Run(ctx, c.ClientDirect())
+		}, func(error) {
+			if leaseCache != nil {
+				leaseCache.SetShuttingDown(true)
+			}
+			cancelFunc()
+			tpmas.Stop()
 		})
 	}
 

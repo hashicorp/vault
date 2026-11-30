@@ -163,6 +163,18 @@ test('ldap self-managed static role workflow', async ({ page, playwright }, test
     await basePage.dismissFlashMessages();
   });
 
+  await test.step('credentials show the role has never been rotated', async () => {
+    await page.getByRole('link', { name: 'Get credentials' }).click();
+
+    // Vault reports Go's zero time (year 0001) until the first rotation.
+    const lastRotation = page.locator('.info-table-row').filter({ hasText: 'Last Vault rotation' });
+    await expect(lastRotation).toContainText('Never');
+    await expect(lastRotation).not.toContainText('0001');
+
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page).toHaveURL(new RegExp(`/roles/static/${ROLE_NAME}/details`));
+  });
+
   await test.step('details page hides the password until it is revealed', async () => {
     await expect(page.locator('.info-table-row').filter({ hasText: 'Password' })).toBeVisible();
     // The credential is only fetched on reveal, so it must not be in the document beforehand.
@@ -179,6 +191,26 @@ test('ldap self-managed static role workflow', async ({ page, playwright }, test
 
     await expect(page).toHaveURL(new RegExp(`/roles/static/${ROLE_NAME}/details`));
     await expect(page.getByRole('heading', { name: ROLE_NAME })).toBeVisible();
+  });
+
+  await test.step('a rotation period longer than Vault supports is blocked', async () => {
+    await goToEdit(page);
+    const rotation = page.getByRole('group', { name: 'Rotation period' });
+    await rotation.getByLabel('Number of units').fill('9999999999');
+    await rotation.getByRole('combobox').selectOption('d');
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    await expect(
+      page.getByText('Rotation period is too large. Maximum allowed value is 106,751 days.')
+    ).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/roles/static/${ROLE_NAME}/edit`));
+
+    // The largest whole number of days Vault accepts still saves.
+    await rotation.getByLabel('Number of units').fill('106751');
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/roles/static/${ROLE_NAME}/details`));
+    await basePage.dismissFlashMessages();
   });
 
   await test.step('edit page locks the password and freezes the distinguished name', async () => {
@@ -292,6 +324,14 @@ test('ldap root-managed mounts are unaffected', async ({ page }) => {
 
   await test.step('the password row is absent when no password is managed', async () => {
     await expect(page.locator('.info-table-row').filter({ hasText: 'Username' })).toBeVisible();
+  });
+
+  await test.step('credentials show the role has never been rotated', async () => {
+    await page.getByRole('link', { name: 'Get credentials' }).click();
+
+    const lastRotation = page.locator('.info-table-row').filter({ hasText: 'Last Vault rotation' });
+    await expect(lastRotation).toContainText('Never');
+    await expect(lastRotation).not.toContainText('0001');
   });
 
   await test.step('dynamic roles can still be created', async () => {

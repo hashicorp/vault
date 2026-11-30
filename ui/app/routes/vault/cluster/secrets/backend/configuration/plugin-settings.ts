@@ -10,7 +10,6 @@ import { getEffectiveEngineType } from 'vault/utils/external-plugin-helpers';
 import type SecretsEngineResource from 'vault/resources/secrets/engine';
 import type { Breadcrumb } from 'vault/vault/app-types';
 import type Controller from '@ember/controller';
-import type SecretEngineModel from 'vault/models/secret-engine';
 import type Transition from '@ember/routing/transition';
 import type ApiService from 'vault/services/api';
 import type VersionService from 'vault/services/version';
@@ -19,7 +18,7 @@ import engineDisplayData from 'vault/helpers/engines-display-data';
 import RouterService from '@ember/routing/router-service';
 
 interface RouteModel {
-  secretsEngine: SecretEngineModel;
+  secretsEngine: SecretsEngineResource;
   versions: string[];
   config: Record<string, unknown>;
 }
@@ -85,7 +84,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
     // AWS has two configuration endpoints root and lease, as well as a separate endpoint for the issuer.
     const handleError = async (e: Error) => {
       const error = await this.parseApiError(e);
-      if (error.httpStatus === 404) {
+      if (error.status === 404) {
         // a 404 error is thrown when the lease config hasn't been set yet.
         return undefined;
       }
@@ -127,7 +126,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
       }
     } catch (e) {
       const error = await this.parseApiError(e as Error);
-      if (error.httpStatus === 404) {
+      if (error.status === 404) {
         // a 404 error is thrown when Azure's config hasn't been set yet.
         return;
       }
@@ -147,7 +146,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
       }
     } catch (e) {
       const error = await this.parseApiError(e as Error);
-      if (error.httpStatus === 404) {
+      if (error.status === 404) {
         // a 404 error is thrown when GCP's config hasn't been set yet.
         return;
       }
@@ -163,7 +162,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
     } catch (e: any) {
       const error = await this.parseApiError(e);
       if (
-        error.httpStatus === 400 &&
+        error.status === 400 &&
         error.errors?.some((str: string) => str.includes(`keys haven't been configured yet`))
       ) {
         // When first mounting a SSH engine it throws a 400 error with this specific message.
@@ -197,7 +196,7 @@ export default class SecretsBackendConfigurationPluginSettingsRoute extends Rout
     const error = await this.api.parseError(e);
     return {
       backend,
-      httpStatus: error.status,
+      status: error.status,
       ...(error.response || {}),
     };
   }

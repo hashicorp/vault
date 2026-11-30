@@ -8,7 +8,6 @@ import { setupRenderingTest } from 'vault/tests/helpers';
 import { render, click, settled } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import sinon from 'sinon';
-import { setRunOptions } from 'ember-a11y-testing/test-support';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
 import { FEEDBACK_SURVEY_URL } from 'vault/utils/constants/links';
 
@@ -16,14 +15,7 @@ module('Integration | Component | sidebar-frame', function (hooks) {
   setupRenderingTest(hooks);
 
   hooks.beforeEach(function () {
-    setRunOptions({
-      rules: {
-        // This is an issue with Hds::AppHeader::HomeLink
-        'aria-prohibited-attr': { enabled: false },
-        // TODO: fix use Dropdown on user-menu
-        'nested-interactive': { enabled: false },
-      },
-    });
+    this.owner.lookup('service:currentCluster').setCluster({ name: 'vault' });
   });
 
   test('it should hide and show app sidebar', async function (assert) {
@@ -62,13 +54,6 @@ module('Integration | Component | sidebar-frame', function (hooks) {
   });
 
   test('it should render logo and actions in app header', async function (assert) {
-    setRunOptions({
-      rules: {
-        'aria-prohibited-attr': { enabled: false },
-        'nested-interactive': { enabled: false },
-        label: { enabled: false },
-      },
-    });
     this.owner.lookup('service:currentCluster').setCluster({ name: 'vault' });
 
     await render(hbs`
@@ -87,14 +72,6 @@ module('Integration | Component | sidebar-frame', function (hooks) {
   });
 
   test('it should render a submit feedback link in the help menu', async function (assert) {
-    setRunOptions({
-      rules: {
-        'aria-prohibited-attr': { enabled: false },
-        'nested-interactive': { enabled: false },
-        label: { enabled: false },
-      },
-    });
-
     await render(hbs`
       <Sidebar::Frame @showSidebar={{true}} />
     `);

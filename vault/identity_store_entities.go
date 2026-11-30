@@ -301,6 +301,15 @@ func (i *IdentityStore) pathEntityMergeID() framework.OperationFunc {
 		}
 		fromEntityIDs := fromEntityIDsInterface.([]string)
 
+		if IsEphemeralEntityID(toEntityID) {
+			return logical.ErrorResponse(errEphemeralEntityID(toEntityID).Error()), nil
+		}
+		for _, fromEntityID := range fromEntityIDs {
+			if IsEphemeralEntityID(fromEntityID) {
+				return logical.ErrorResponse(errEphemeralEntityID(fromEntityID).Error()), nil
+			}
+		}
+
 		var conflictingAliasIDsToKeep []string
 		if conflictingAliasIDsToKeepInterface, ok := d.GetOk("conflicting_alias_ids_to_keep"); ok {
 			conflictingAliasIDsToKeep = conflictingAliasIDsToKeepInterface.([]string)
@@ -480,6 +489,7 @@ func (i *IdentityStore) handleEntityReadCommon(ctx context.Context, entity *iden
 	respData["scim_client_id"] = entity.ScimClientID
 
 	addExtraEntityDataToResponse(entity, respData)
+	i.addEntityMetadataToResponse(entity.ID, respData)
 
 	// Fetch the groups this entity belongs to and return their identifiers
 	groups, inheritedGroups, err := i.groupsByEntityID(entity.ID)
@@ -512,6 +522,9 @@ func (i *IdentityStore) pathEntityIDDelete() framework.OperationFunc {
 		entityID := d.Get("id").(string)
 		if entityID == "" {
 			return logical.ErrorResponse("missing entity id"), nil
+		}
+		if IsEphemeralEntityID(entityID) {
+			return logical.ErrorResponse(errEphemeralEntityID(entityID).Error()), nil
 		}
 
 		i.lock.Lock()
@@ -591,6 +604,11 @@ func (i *IdentityStore) handleEntityBatchDelete() framework.OperationFunc {
 		entityIDs := d.Get("entity_ids").([]string)
 		if len(entityIDs) == 0 {
 			return logical.ErrorResponse("missing entity ids to delete"), nil
+		}
+		for _, id := range entityIDs {
+			if IsEphemeralEntityID(id) {
+				return logical.ErrorResponse(errEphemeralEntityID(id).Error()), nil
+			}
 		}
 
 		// Sort the ids by the bucket they will be deleted from
@@ -800,6 +818,7 @@ func (i *IdentityStore) handlePathEntityListCommon(ctx context.Context, req *log
 			"last_update_time": ptypes.TimestampString(entity.LastUpdateTime),
 			"disabled":         entity.Disabled,
 		}
+		i.addEntityMetadataToResponse(entity.ID, entityInfoEntry)
 		if len(entity.Aliases) > 0 {
 			aliasList := make([]interface{}, 0, len(entity.Aliases))
 			for _, alias := range entity.Aliases {
@@ -836,9 +855,80 @@ func (i *IdentityStore) handlePathEntityListCommon(ctx context.Context, req *log
 	return logical.ListResponseWithInfo(keys, entityInfo), nil
 }
 
+// mergeEntityAsPartOfUpsert resolves an alias conflict found while upserting toEntity by merging it with
+// fromEntityID, the entity that already holds the alias. Unmanaged duplicates keep toEntity;
+// conflicts involving SCIM-managed entities use mergeSCIMEntityAsPartOfUpsert.
 func (i *IdentityStore) mergeEntityAsPartOfUpsert(ctx context.Context, txn *memdb.Txn, toEntity *identity.Entity, fromEntityID string, persist bool) (error, error) {
-	err1, err2, _ := i.mergeEntity(ctx, txn, toEntity, []string{fromEntityID}, []string{}, true, false, true, persist, true)
+	// Cloned because fromEntity may become the survivor, which mergeEntity modifies.
+	fromEntity, err := i.MemDBEntityByIDInTxn(txn, fromEntityID, true)
+	if err != nil {
+		return nil, err
+	}
+	if fromEntity == nil {
+		return fmt.Errorf("fromEntity %s was not found in memdb as part of an automated entity merge into %s; storage/memdb may be in a bad state", fromEntityID, toEntity.ID), nil
+	}
+
+	// If both entities are unmanaged, we can directly merge them using the standard merge logic.
+	if fromEntity.ScimClientID == "" && toEntity.ScimClientID == "" {
+		// forceMergeAliases=true: on conflicting aliases, mergeEntity keeps fromEntity's copy.
+		err1, err2, _ := i.mergeEntity(ctx, txn, toEntity, []string{fromEntityID}, []string{}, true, false, true, persist, true)
+		return err1, err2
+	}
+	// Otherwise, at least one entity is SCIM-managed, so we delegate to the SCIM-specific merge logic.
+	return i.mergeSCIMEntityAsPartOfUpsert(ctx, txn, toEntity, fromEntity, persist)
+}
+
+// mergeSCIMEntityAsPartOfUpsert resolves an alias conflict involving at least one SCIM-managed entity.
+// A managed entity beats an unmanaged one; between managed entities, the older one survives.
+func (i *IdentityStore) mergeSCIMEntityAsPartOfUpsert(ctx context.Context, txn *memdb.Txn, toEntity, fromEntity *identity.Entity, persist bool) (error, error) {
+	// A SCIM client is the source of truth for its entities, so a SCIM-managed entity beats an unmanaged one.
+	var keepFromEntity bool
+	switch {
+	case toEntity.ScimClientID == "":
+		keepFromEntity = true
+	case fromEntity.ScimClientID == "":
+		keepFromEntity = false
+	default:
+		// Duplicate SCIM entities come from creating the same user twice, so the first creation wins.
+		keepFromEntity = entityCreatedBefore(fromEntity, toEntity)
+	}
+
+	survivor, loser := toEntity, fromEntity
+	if keepFromEntity {
+		survivor, loser = fromEntity, toEntity
+	}
+	if loser.ScimClientID != "" && loser.ScimClientID != survivor.ScimClientID {
+		i.logger.Warn("merging entities owned by different SCIM clients; keeping the older entity",
+			"kept_entity_id", survivor.ID, "kept_scim_client_id", survivor.ScimClientID,
+			"absorbed_entity_id", loser.ID, "absorbed_scim_client_id", loser.ScimClientID)
+	}
+
+	if loser == toEntity {
+		// mergeEntity looks up the absorbed entity in MemDB, which may not hold toEntity yet or may hold an older copy.
+		if err := i.MemDBUpsertEntityInTxn(txn, toEntity); err != nil {
+			return nil, err
+		}
+	}
+
+	// On conflicting aliases, keep the survivor's own copies so a SCIM-owned alias isn't replaced.
+	aliasIDsToKeep := make([]string, 0, len(survivor.Aliases))
+	for _, alias := range survivor.Aliases {
+		aliasIDsToKeep = append(aliasIDsToKeep, alias.ID)
+	}
+
+	// forceMergeAliases=false makes mergeEntity honor aliasIDsToKeep.
+	err1, err2, _ := i.mergeEntity(ctx, txn, survivor, []string{loser.ID}, aliasIDsToKeep, true, false, true, persist, false)
 	return err1, err2
+}
+
+// entityCreatedBefore reports whether a was created before b, using the entity ID to break ties so every
+// node picks the same survivor regardless of load order.
+func entityCreatedBefore(a, b *identity.Entity) bool {
+	aCreated, bCreated := a.GetCreationTime().AsTime(), b.GetCreationTime().AsTime()
+	if !aCreated.Equal(bCreated) {
+		return aCreated.Before(bCreated)
+	}
+	return a.ID < b.ID
 }
 
 // A small type to return useful information to the UI after an entity clash
@@ -852,6 +942,10 @@ type aliasClashInformation struct {
 }
 
 func (i *IdentityStore) mergeEntity(ctx context.Context, txn *memdb.Txn, toEntity *identity.Entity, fromEntityIDs, conflictingAliasIDsToKeep []string, force, grabLock, mergePolicies, persist, forceMergeAliases bool) (error, error, []aliasClashInformation) {
+	if toEntity != nil && IsEphemeralEntityID(toEntity.ID) {
+		return errEphemeralEntityID(toEntity.ID), nil, nil
+	}
+
 	if grabLock {
 		i.lock.Lock()
 		defer i.lock.Unlock()
@@ -859,6 +953,11 @@ func (i *IdentityStore) mergeEntity(ctx context.Context, txn *memdb.Txn, toEntit
 
 	if toEntity == nil {
 		return errors.New("entity id to merge to is invalid"), nil, nil
+	}
+	for _, fromEntityID := range fromEntityIDs {
+		if IsEphemeralEntityID(fromEntityID) {
+			return errEphemeralEntityID(fromEntityID), nil, nil
+		}
 	}
 
 	ns, err := namespace.FromContext(ctx)
@@ -1096,6 +1195,11 @@ func (i *IdentityStore) mergeEntity(ctx context.Context, txn *memdb.Txn, toEntit
 
 			// Set the desired canonical ID
 			fromAlias.CanonicalID = toEntity.ID
+			// Make transferred aliases with a different SCIM owner unmanaged so
+			// the survivor cannot leave foreign-managed aliases behind.
+			if fromAlias.ScimClientID != toEntity.ScimClientID {
+				fromAlias.ScimClientID = ""
+			}
 
 			fromAlias.MergedFromCanonicalIDs = append(fromAlias.MergedFromCanonicalIDs, fromEntity.ID)
 
@@ -1183,6 +1287,13 @@ func (i *IdentityStore) mergeEntity(ctx context.Context, txn *memdb.Txn, toEntit
 	}
 
 	for _, group := range fromEntityGroups {
+		// Only the agent registry cohort that owns a group manages its members.
+		if group.GetAgentRegistryCohort() != nil {
+			continue
+		}
+		if group.ScimClientID != "" && group.ScimClientID != toEntity.ScimClientID {
+			continue
+		}
 		group.MemberEntityIDs = append(group.MemberEntityIDs, toEntity.ID)
 		err = i.UpsertGroupInTxn(ctx, txn, group, persist && !isPerfSecondaryOrStandby)
 		if err != nil {
@@ -1213,11 +1324,13 @@ type entityIntegrityCheck struct {
 	// The entity has duplicate aliases by ID. This is _not_ the same as same-case
 	// duplicates.
 	duplicateAliases map[string][]*identity.Alias
+	// The entity has aliases with different IDs but same factors (name and mount accessor)
+	duplicateFactorsAliases []*identity.Alias
 }
 
 // checkEntityIntegrity inspects the internal state of the entity and any
 // associated aliases. It returns an entityIntegrityCheck which includes details
-// about any issues that may have been discovered. An error is return if any
+// about any issues that may have been discovered. An error is returned if any
 // integrity errors are discovered.
 //
 // NOTE: We currently only check the integrity of the aliases associated with
@@ -1228,13 +1341,15 @@ func checkEntityIntegrity(entity *identity.Entity) (*entityIntegrityCheck, error
 	}
 
 	results := &entityIntegrityCheck{
-		entity:          entity,
-		hasNilAliases:   false,
-		danglingAliases: []*identity.Alias{},
+		entity:                  entity,
+		hasNilAliases:           false,
+		danglingAliases:         []*identity.Alias{},
+		duplicateFactorsAliases: []*identity.Alias{},
 	}
 
 	hasDuplicateAliases := false
 	hasDanglingAliases := false
+	hasDuplicateFactorsAliases := false
 	seenAliases := map[string][]*identity.Alias{}
 
 	for alias := range slices.Values(entity.Aliases) {
@@ -1256,6 +1371,29 @@ func checkEntityIntegrity(entity *identity.Entity) (*entityIntegrityCheck, error
 		}
 	}
 
+	// Vault recognizes that aliases with the same name and mount accessor BUT different IDs are duplicates.
+	// This will set off the hasDuplicateFactorsAliases flag and add the alias to duplicateFactorsAliases,
+	// which will be logged in identity_store_util.go
+	if len(entity.Aliases) > 1 {
+		for i := 0; i < len(entity.Aliases)-1; i++ {
+			if entity.Aliases[i] == nil {
+				continue
+			}
+			for n := i + 1; n < len(entity.Aliases); n++ {
+				if entity.Aliases[n] == nil {
+					continue
+				}
+				if entity.Aliases[n].Name == entity.Aliases[i].Name && entity.Aliases[n].MountAccessor == entity.Aliases[i].MountAccessor {
+					if entity.Aliases[n].ID != entity.Aliases[i].ID {
+						// Log duplicate, do not remove
+						hasDuplicateFactorsAliases = true
+						results.duplicateFactorsAliases = append(results.duplicateFactorsAliases, entity.Aliases[n])
+					}
+				}
+			}
+		}
+	}
+
 	if hasDuplicateAliases {
 		// Delete any seen aliases that don't have duplicates instances
 		maps.DeleteFunc(seenAliases, func(k string, v []*identity.Alias) bool {
@@ -1264,7 +1402,7 @@ func checkEntityIntegrity(entity *identity.Entity) (*entityIntegrityCheck, error
 		results.duplicateAliases = seenAliases
 	}
 
-	if results.hasNilAliases || hasDanglingAliases || hasDuplicateAliases {
+	if results.hasNilAliases || hasDanglingAliases || hasDuplicateAliases || hasDuplicateFactorsAliases {
 		return results, errors.New("failed entity integrity check")
 	}
 
@@ -1299,7 +1437,7 @@ func (i *entityIntegrityCheck) repair(log hclog.Logger) error {
 	}
 
 	// Now associate any dangling aliases that we might have. As associating and
-	// and resolving duplicate updates our modified time we always do this after
+	// resolving duplicate updates our modified time we always do this after
 	// deleting duplicates instances as that may use the unaltered modified time
 	// in determining which instance wins.
 	//
@@ -1330,7 +1468,7 @@ func (i *entityIntegrityCheck) repair(log hclog.Logger) error {
 func (i *entityIntegrityCheck) deleteDuplicateAliasInstances(log hclog.Logger, aliases []*identity.Alias) error {
 	switch {
 	case i == nil:
-		return errors.New("entity integrity check unitialized")
+		return errors.New("entity integrity check uninitialized")
 	case aliases == nil:
 		return errors.New("no reference to aliases was given")
 	case len(aliases) < 2:

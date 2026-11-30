@@ -1,35 +1,29 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
 import { hash } from 'rsvp';
-import { service } from '@ember/service';
 import EditBase from './secret-edit';
+import DatabaseConnectionForm, { CONNECTION_DEFAULTS } from 'vault/forms/database/connection';
+import DatabaseRoleForm, { ROLE_DEFAULTS } from 'vault/forms/database/role';
 import KeymgmtKeyForm from 'vault/forms/keymgmt/key';
 import KeymgmtProviderForm from 'vault/forms/keymgmt/provider';
 import TotpKeyForm from 'vault/forms/totp/key';
 import TransitKeyForm from 'vault/forms/transit/key';
 import SshRoleForm from 'vault/forms/ssh/role';
+import RoleAwsForm from 'vault/forms/aws-role';
 import AlphabetForm from 'vault/forms/transform/alphabet';
 import TemplateForm from 'vault/forms/transform/template';
 import RoleForm from 'vault/forms/transform/role';
 import TransformationForm from 'vault/forms/transform/transformation';
+import SecretForm from 'vault/forms/secret';
 import { KeyManagementUpdateKeyRequestTypeEnum } from '@hashicorp/vault-client-typescript';
 
-const secretModel = (store, backend, key) => {
-  const model = store.createRecord('secret', {
-    path: key,
-  });
-  return model;
-};
-
 export default EditBase.extend({
-  store: service(),
-
   createModel(transition) {
     const { backend } = this.paramsFor('vault.cluster.secrets.backend');
-    let modelType = this.modelType(backend, null, { queryParams: transition.to.queryParams });
+    const modelType = this.modelType(backend, null, { queryParams: transition.to.queryParams });
 
     // Handle keymgmt/key with Form class
     if (modelType === 'keymgmt/key') {
@@ -83,6 +77,9 @@ export default EditBase.extend({
         { isNew: true }
       );
     }
+    if (modelType === 'role-aws') {
+      return new RoleAwsForm({ backend, credential_type: 'iam_user' }, { isNew: true });
+    }
     if (modelType === 'transform/alphabet') {
       return new AlphabetForm({ backend }, { isNew: true });
     }
@@ -95,19 +92,45 @@ export default EditBase.extend({
     if (modelType === 'transform') {
       return new TransformationForm({ backend, type: 'fpe' }, { isNew: true });
     }
-    if (modelType === 'database/connection' && transition.to?.queryParams?.itemType === 'role') {
-      modelType = 'database/role';
+    if (modelType === 'database/connection' && transition.to?.queryParams?.itemType !== 'role') {
+      return new DatabaseConnectionForm(
+        { ...CONNECTION_DEFAULTS, backend },
+        { isNew: true, isEnterprise: this.version.isEnterprise }
+      );
+    }
+    if (
+      modelType === 'database/role' ||
+      (modelType === 'database/connection' && transition.to?.queryParams?.itemType === 'role')
+    ) {
+      return new DatabaseRoleForm({ ...ROLE_DEFAULTS, backend, database: [] }, { isNew: true });
     }
     if (modelType !== 'secret') {
-      return this.store.createRecord(modelType, { backend });
+      // An unrecognized item type, such as `keymgmt/<unknown>`, has no form to create.
+      throw { status: 404, path: backend };
     }
-    return secretModel(this.store, backend, transition.to.queryParams.initialKey);
+    return new SecretForm(
+      { backend, path: transition.to.queryParams.initialKey, secretData: {} },
+      { isNew: true }
+    );
   },
 
-  model(params, transition) {
-    return hash({
-      secret: this.createModel(transition),
-      capabilities: {},
-    });
+  // Roles warn on the form when the user may not create the selected type of role.
+  async fetchDatabaseRoleCreateCapabilities(backend) {
+    const dynamicPath = this.capabilitiesService.pathFor('databaseRoleWildcard', { backend });
+    const staticPath = this.capabilitiesService.pathFor('databaseStaticRoleWildcard', { backend });
+    const capabilities = await this.capabilitiesService.fetch([dynamicPath, staticPath]);
+    return {
+      canCreateDynamic: capabilities[dynamicPath]?.canCreate,
+      canCreateStatic: capabilities[staticPath]?.canCreate,
+    };
+  },
+
+  async model(params, transition) {
+    const secret = await this.createModel(transition);
+    const capabilities =
+      secret instanceof DatabaseRoleForm
+        ? await this.fetchDatabaseRoleCreateCapabilities(secret.backend)
+        : {};
+    return hash({ secret, capabilities });
   },
 });

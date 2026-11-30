@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,8 +26,9 @@ import (
 // VaultUI is the CLI UI type used by all vault commands.
 type VaultUI struct {
 	cli.Ui
-	Format   string
-	detailed bool
+	Format     string
+	detailed   bool
+	binaryName string
 }
 
 const (
@@ -144,6 +146,10 @@ type RunOptions struct {
 	Stderr         io.Writer
 	Address        string
 	Client         *api.Client
+	// BinaryName is detected from os.Args[0] at runtime to support both
+	// vault and vault-client binaries using the same command code.
+	// This allows usage text to dynamically show the correct binary name.
+	BinaryName string
 }
 
 // LoginHandler is the base interface that any auth handler must implement to enable
@@ -157,16 +163,22 @@ type LoginHandler interface {
 type CommandInitFn func(ui, serverCmdUi cli.Ui, runOpts *RunOptions) map[string]cli.CommandFactory
 
 // RunCustomWithCommandsFn is like RunCustom but allows the caller to supply a
-// custom command init function.
-func RunCustomWithCommandsFn(args []string, runOpts *RunOptions, initFn CommandInitFn) int {
-	return runCustomInternal(args, runOpts, initFn)
+// custom command init function. Any hiddenCommands are runnable but left out
+// of help output and autocomplete.
+func RunCustomWithCommandsFn(args []string, runOpts *RunOptions, initFn CommandInitFn, hiddenCommands ...string) int {
+	return runCustomInternal(args, runOpts, initFn, hiddenCommands)
 }
 
 // runCustomInternal allows passing in a base command template to pass to other
 // commands. Currently, this is only used for setting a custom token helper.
-func runCustomInternal(args []string, runOpts *RunOptions, initFn CommandInitFn) int {
+func runCustomInternal(args []string, runOpts *RunOptions, initFn CommandInitFn, extraHidden []string) int {
 	if runOpts == nil {
 		runOpts = &RunOptions{}
+	}
+
+	// Detect binary name from os.Args[0] if not explicitly set
+	if runOpts.BinaryName == "" {
+		runOpts.BinaryName = filepath.Base(os.Args[0])
 	}
 
 	var format string
@@ -222,8 +234,9 @@ func runCustomInternal(args []string, runOpts *RunOptions, initFn CommandInitFn)
 				ErrorWriter: uiErrWriter,
 			},
 		},
-		Format:   format,
-		detailed: detailed,
+		Format:     format,
+		detailed:   detailed,
+		binaryName: runOpts.BinaryName,
 	}
 
 	serverCmdUi := &VaultUI{
@@ -235,7 +248,8 @@ func runCustomInternal(args []string, runOpts *RunOptions, initFn CommandInitFn)
 				Writer: runOpts.Stdout,
 			},
 		},
-		Format: format,
+		Format:     format,
+		binaryName: runOpts.BinaryName,
 	}
 
 	if _, ok := Formatters[format]; !ok {
@@ -245,14 +259,15 @@ func runCustomInternal(args []string, runOpts *RunOptions, initFn CommandInitFn)
 
 	commands := initFn(ui, serverCmdUi, runOpts)
 
-	hiddenCommands := []string{"version"}
+	hiddenCommands := append([]string{"version"}, extraHidden...)
 
 	cliApp := &cli.CLI{
-		Name:     "vault",
+		Name:     runOpts.BinaryName,
 		Args:     args,
 		Commands: commands,
 		HelpFunc: groupedHelpFunc(
-			cli.BasicHelpFunc("vault"),
+			cli.BasicHelpFunc(runOpts.BinaryName),
+			runOpts.BinaryName,
 		),
 		HelpWriter:                 runOpts.Stdout,
 		ErrorWriter:                runOpts.Stderr,
@@ -261,14 +276,24 @@ func runCustomInternal(args []string, runOpts *RunOptions, initFn CommandInitFn)
 		AutocompleteNoDefaultFlags: true,
 	}
 
-	exitCode, err := cliApp.Run()
+	// Save the last output errors so we don't reuse output from a previous command.
+	var previousOutputStringError *api.OutputStringError
+	var previousOutputPolicyError *api.OutputPolicyError
 	if outputCurlString {
-		return generateCurlString(exitCode, runOpts, uiErrWriter.(*bytes.Buffer))
+		previousOutputStringError = api.LastOutputStringError
 	} else if outputPolicy {
-		return generatePolicy(exitCode, runOpts, uiErrWriter.(*bytes.Buffer))
-	} else if err != nil {
+		previousOutputPolicyError = api.LastOutputPolicyError
+	}
+
+	exitCode, err := cliApp.Run()
+	if err != nil {
 		fmt.Fprintf(runOpts.Stderr, "Error executing CLI: %s\n", err.Error())
 		return 1
+	}
+	if outputCurlString {
+		return generateCurlString(exitCode, runOpts, uiErrWriter.(*bytes.Buffer), previousOutputStringError, api.LastOutputStringError)
+	} else if outputPolicy {
+		return generatePolicy(exitCode, runOpts, uiErrWriter.(*bytes.Buffer), previousOutputPolicyError, api.LastOutputPolicyError)
 	}
 
 	return exitCode
@@ -286,12 +311,12 @@ var commonCommands = []string{
 	"unwrap",
 }
 
-func groupedHelpFunc(f cli.HelpFunc) cli.HelpFunc {
+func groupedHelpFunc(f cli.HelpFunc, binaryName string) cli.HelpFunc {
 	return func(commands map[string]cli.CommandFactory) string {
 		var b bytes.Buffer
 		tw := tabwriter.NewWriter(&b, 0, 2, 6, ' ', 0)
 
-		fmt.Fprintf(tw, "Usage: vault <command> [args]\n\n")
+		fmt.Fprintf(tw, "Usage: %s <command> [args]\n\n", binaryName)
 		fmt.Fprintf(tw, "Common commands:\n")
 		for _, v := range commonCommands {
 			if commands[v] != nil {
@@ -335,16 +360,13 @@ func printCommand(w io.Writer, name string, cmdFn cli.CommandFactory) {
 	fmt.Fprintf(w, "    %s\t%s\n", name, cmd.Synopsis())
 }
 
-func generateCurlString(exitCode int, runOpts *RunOptions, preParsingErrBuf *bytes.Buffer) int {
+func generateCurlString(exitCode int, runOpts *RunOptions, preParsingErrBuf *bytes.Buffer, previous, current *api.OutputStringError) int {
 	if exitCode == 0 {
 		fmt.Fprint(runOpts.Stderr, "Could not generate cURL command")
 		return 1
 	}
 
-	// When we actually return from client.rawRequestWithContext(), this value should be set to the OutputStringError
-	// that contains the data/context required to output the actual string, so it's doubtful this chunk of code will
-	// ever run, but I'm guessing it's a defense in depth thing.
-	if api.LastOutputStringError == nil {
+	if current == nil || current == previous {
 		if exitCode == 127 {
 			// Usage, just pass it through
 			return exitCode
@@ -354,7 +376,8 @@ func generateCurlString(exitCode int, runOpts *RunOptions, preParsingErrBuf *byt
 		return exitCode
 	}
 
-	cs, err := api.LastOutputStringError.CurlString()
+	current.BinaryName = runOpts.BinaryName
+	cs, err := current.CurlString()
 	if err != nil {
 		runOpts.Stderr.Write([]byte(fmt.Sprintf("Error creating request string: %s\n", err)))
 		return 1
@@ -364,13 +387,13 @@ func generateCurlString(exitCode int, runOpts *RunOptions, preParsingErrBuf *byt
 	return 0
 }
 
-func generatePolicy(exitCode int, runOpts *RunOptions, preParsingErrBuf *bytes.Buffer) int {
+func generatePolicy(exitCode int, runOpts *RunOptions, preParsingErrBuf *bytes.Buffer, previous, current *api.OutputPolicyError) int {
 	if exitCode == 0 {
 		fmt.Fprint(runOpts.Stderr, "Could not generate policy")
 		return 1
 	}
 
-	if api.LastOutputPolicyError == nil {
+	if current == nil || current == previous {
 		if exitCode == 127 {
 			// Usage, just pass it through
 			return exitCode
@@ -380,7 +403,7 @@ func generatePolicy(exitCode int, runOpts *RunOptions, preParsingErrBuf *bytes.B
 		return exitCode
 	}
 
-	hcl, err := api.LastOutputPolicyError.HCLString()
+	hcl, err := current.HCLString()
 	if err != nil {
 		runOpts.Stderr.Write([]byte(fmt.Sprintf("Error assembling policy HCL: %s\n", err)))
 		return 1

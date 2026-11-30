@@ -46,6 +46,11 @@ type BaseCommand struct {
 	flags     *FlagSets
 	flagsOnce sync.Once
 
+	// BinaryName is detected from os.Args[0] at runtime to support both
+	// vault and vault-client binaries using the same command code.
+	// This allows usage text to dynamically show the correct binary name.
+	BinaryName string
+
 	// Flag* fields hold parsed flag values. They are exported so the commands
 	// in command/client and command/server can read them.
 	FlagAddress           string
@@ -306,6 +311,11 @@ func NewBaseCommand(ui cli.Ui, runOpts *RunOptions) *BaseCommand {
 		bc.client = runOpts.Client
 		bc.hcpTokenHelper = runOpts.HCPTokenHelper
 		bc.stdin = runOpts.Stdin
+		bc.BinaryName = runOpts.BinaryName
+	}
+	// Default to "vault" if not set
+	if bc.BinaryName == "" {
+		bc.BinaryName = "vault"
 	}
 	return bc
 }
@@ -578,7 +588,7 @@ func (c *BaseCommand) flagSet(bit FlagSetBit) *FlagSets {
 				EnvVar:     api.EnvVaultWrapTTL,
 				Completion: complete.PredictAnything,
 				Usage: "Wraps the response in a cubbyhole token with the requested " +
-					"TTL. The response is available via the \"vault unwrap\" command. " +
+					"TTL. The response is available via the \"" + c.BinaryName + " unwrap\" command. " +
 					"The TTL is specified as a numeric string with suffix like \"30s\" " +
 					"or \"5m\".",
 			})
@@ -673,7 +683,7 @@ func (c *BaseCommand) flagSet(bit FlagSetBit) *FlagSets {
 					Completion: complete.PredictSet("table", "json", "yaml", "pretty", "raw"),
 					Usage: `Print the output in the given format. Valid formats
 						are "table", "json", "yaml", or "pretty". "raw" is allowed
-						for 'vault read' operations only.`,
+						for '` + c.BinaryName + ` read' operations only.`,
 				})
 			}
 

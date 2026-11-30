@@ -142,8 +142,6 @@ jobs:
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
           secrets: |
-            kv/data/github/${{ github.repository }}/datadog-ci DATADOG_API_KEY;
-            kv/data/github/${{ github.repository }}/github-token username-and-token | github-token;
             kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
             kv/data/github/${{ github.repository }}/license license_1 | VAULT_LICENSE_CI;
             kv/data/github/${{ github.repository }}/license license_2 | VAULT_LICENSE_2;
@@ -151,7 +149,7 @@ jobs:
             kv/data/github/${{ github.repository }}/ibm-license license_2 | VAULT_LICENSE_IBM_2;
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ steps.global-metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.github-token }}
+          github-token: ${{ steps.global-metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only # setup is responsible for managing the module cache
       - uses: ./.github/actions/install-tools # for gotestsum
         with:
@@ -305,15 +303,14 @@ jobs:
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
           secrets: |
-            kv/data/github/${{ github.repository }}/datadog-ci DATADOG_API_KEY;
-            kv/data/github/${{ github.repository }}/github-token username-and-token | github-token;
+            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
             kv/data/github/${{ github.repository }}/license license_1 | VAULT_LICENSE_CI;
             kv/data/github/${{ github.repository }}/license license_2 | VAULT_LICENSE_2;
             kv/data/github/${{ github.repository }}/ibm-license license_1 | VAULT_LICENSE_IBM;
             kv/data/github/${{ github.repository }}/ibm-license license_2 | VAULT_LICENSE_IBM_2;
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ needs.test-matrix.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.github-token }}
+          github-token: ${{ needs.test-matrix.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only
       - id: metadata
         name: Set up metadata
@@ -527,6 +524,10 @@ jobs:
                 go list -mod=mod -deps -test -tags "${{ inputs.go-tags }}" $packages 2>&1 >/dev/null); then
               echo "::error title=Go module '${dir}' failed to load::${load_err//$'\n'/%0A}"
               failed_modules+=("${dir} (failed to load packages; see the annotation)")
+              # A named failure keeps load errors in the summaries and PR comment even though no tests ran.
+              jq -nc --arg module "$dir" \
+                '{Action: "fail", Package: $module, Test: "Package load failed", Elapsed: 0}' \
+                >> "$timing_events"
               git checkout -- "${dir}/go.mod" "${dir}/go.sum"
               continue
             fi
@@ -566,10 +567,6 @@ jobs:
           done 3< <(jq -r '.[] | [.dir, (.packages | join(" "))] | @tsv' <<< "$MODULES")
 
           if [ "${#failed_modules[@]}" -gt 0 ]; then
-            {
-              echo "### Failed Go modules (${{ inputs.name }}, ${{ matrix.id }})"
-              printf -- '- %s\n' "${failed_modules[@]}"
-            } | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
       - if: github.repository == 'hashicorp/vault-enterprise' && (success() || failure())
@@ -586,40 +583,6 @@ jobs:
           else
             echo "INSTANA_AGENT_KEY not set, skipping Instana upload"
           fi
-      - if: (github.repository == 'hashicorp/vault' || github.repository == 'hashicorp/vault-enterprise') && (success() || failure())
-        name: Prepare datadog-ci
-        continue-on-error: true
-        run: |
-          if type datadog-ci > /dev/null 2>&1; then
-            exit 0
-          fi
-          # Curl does not always exit 1 if things go wrong. To determine if this is successful we'll
-          # we'll silence all non-error output and check the results to determine success.
-          if ! out="$(curl -sSL --fail https://github.com/DataDog/datadog-ci/releases/latest/download/datadog-ci_linux-x64 --output /usr/local/bin/datadog-ci 2>&1)"; then
-            printf "failed to download datadog-ci: %s" "$out"
-          fi
-          if [[ -n "$out" ]]; then
-            printf "failed to download datadog-ci: %s" "$out"
-          fi
-          chmod +x /usr/local/bin/datadog-ci
-      - if: success() || failure()
-        name: Upload test results to DataDog
-        continue-on-error: true
-        env:
-          DD_ENV: ci
-          DD_TAGS: "workflow:${{ github.workflow }},job:test-go,matrix_id:${{ matrix.id }},config:${{ inputs.name }}"
-        run: |
-          if [[ ${{ github.repository }} == 'hashicorp/vault' || ${{ github.repository }} == 'hashicorp/vault-enterprise' ]]; then
-            export DATADOG_API_KEY=${{ secrets.DATADOG_API_KEY }}
-          fi
-          junit_base='${{ steps.metadata.outputs.gotestsum-junitfile }}'
-          shopt -s nullglob
-          junit_files=("${junit_base%.xml}"-*.xml)
-          if [ "${#junit_files[@]}" -eq 0 ]; then
-            echo "no JUnit files to upload"
-            exit 0
-          fi
-          datadog-ci junit upload --service "$GITHUB_REPOSITORY" "${junit_files[@]}"
       - if: success() || failure()
         name: Archive test logs
         id: archive-test-logs
@@ -754,6 +717,14 @@ jobs:
           | "| ${{inputs.name}} | \(.Package) | \(.Test // "-") | \(.Elapsed) | ${{ matrix.id }} | [view test results :scroll:](${{ env.GH_JOB_URL }}) |"' \
           '${{ steps.metadata.outputs.gotestsum-timing-events }}' \
           >> '${{ steps.metadata.outputs.failure-summary-file-name }}'
+
+          if [ -s '${{ steps.metadata.outputs.failure-summary-file-name }}' ]; then
+            {
+              echo "| Test Type | Package | Test | Elapsed | Runner Index | Logs |"
+              echo "| --------- | ------- | ---- | ------- | ------------ | ---- |"
+              cat '${{ steps.metadata.outputs.failure-summary-file-name }}'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - if: success() || failure()
         name: Upload failure summary
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

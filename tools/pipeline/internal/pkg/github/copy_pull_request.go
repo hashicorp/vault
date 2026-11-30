@@ -389,7 +389,7 @@ func (r *CopyPullRequestRes) CommentBody(err error) string {
 		return "no copy pull request response has been initialized"
 	}
 
-	t := r.ToTable(err)
+	t := r.ToMarkdownTable(err)
 	if err == nil {
 		t.SetTitle("Copy workflow completed!")
 		return t.RenderMarkdown()
@@ -420,6 +420,11 @@ func (r *CopyPullRequestRes) ToJSON() ([]byte, error) {
 	return b, nil
 }
 
+// ToMarkdownTable escapes error text but leaves our PR links as Markdown.
+func (r *CopyPullRequestRes) ToMarkdownTable(err error) table.Writer {
+	return escapeMarkdownTableColumns(r.ToTable(err), 4)
+}
+
 // ToTable marshals the response to a text table.
 func (r *CopyPullRequestRes) ToTable(err error) table.Writer {
 	t := table.NewWriter()
@@ -432,7 +437,7 @@ func (r *CopyPullRequestRes) ToTable(err error) table.Writer {
 		"From", "To", "Skipped Merge Commits", "Error",
 	})
 
-	row := table.Row{nil, nil}
+	row := table.Row{"", "", ""}
 	if r.Request != nil {
 		from := r.Request.FromOwner + "/" + r.Request.FromRepo
 		if pr := r.OriginPullRequest; pr != nil {
@@ -447,7 +452,7 @@ func (r *CopyPullRequestRes) ToTable(err error) table.Writer {
 	if err != nil {
 		row = append(row, err.Error())
 	} else {
-		row = append(row, nil)
+		row = append(row, "")
 	}
 	t.AppendRow(row)
 

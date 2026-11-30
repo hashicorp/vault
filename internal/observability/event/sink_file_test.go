@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package event
@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -150,6 +151,11 @@ func TestFileSink_Reopen(t *testing.T) {
 			Options:          []Option{WithFileMode("0000")},
 			ExpectedFileMode: os.FileMode(defaultFileMode),
 		},
+		"filemode-executable": {
+			Path:             "vault.log",
+			Options:          []Option{WithFileMode("0755")},
+			ExpectedFileMode: 0o755,
+		},
 	}
 
 	for name, tc := range tests {
@@ -157,6 +163,10 @@ func TestFileSink_Reopen(t *testing.T) {
 		tc := tc
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+
+			if name == "filemode-executable" && runtime.GOOS == "windows" {
+				t.Skip("Unix file permissions are not supported on Windows")
+			}
 
 			// If we need a real directory as a path we can use a temp dir.
 			// but we should keep track of it for comparison in the new sink.
@@ -376,4 +386,17 @@ func TestFileSink_log_timeoutWhileWaitingForPermit(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("sink.log did not return promptly while waiting on permit")
 	}
+}
+
+// TestFileSink_Close verifies that Close releases the open file descriptor
+func TestFileSink_Close(t *testing.T) {
+	t.Parallel()
+
+	sink, err := NewFileSink(filepath.Join(t.TempDir(), "audit.log"), "json")
+	require.NoError(t, err)
+	require.NotNil(t, sink.file)
+
+	require.NoError(t, sink.Close())
+	require.Nil(t, sink.file)
+	require.NoError(t, sink.Close())
 }
