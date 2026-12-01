@@ -6,7 +6,7 @@
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
-import { click, visit } from '@ember/test-helpers';
+import { click, visit, find } from '@ember/test-helpers';
 import { login } from 'vault/tests/helpers/auth/auth-helpers';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
 import { WIZARD_ID_MAP } from 'vault/utils/constants/wizard';
@@ -81,5 +81,31 @@ module('Acceptance | oidc provider | intro page', function (hooks) {
     assert
       .dom('[data-test-oidc-configure]')
       .doesNotExist('"Create your first app" button is not shown when clients exist');
+  });
+
+  test('allow_all built-in assignment has proper contrast styling', async function (assert) {
+    // Dismiss wizard to see the assignments page
+    this.owner.lookup('service:wizard').dismiss(WIZARD_ID_MAP.oidcProvider);
+    // Seed assignment data to show the assignments tab
+    this.server.get('/identity/oidc/assignment', () => ({
+      data: { keys: ['allow_all'], key_info: { allow_all: {} } },
+    }));
+    // Also seed clients so the page doesn't redirect
+    this.server.get('/identity/oidc/client', () => ({
+      data: { keys: ['test-client'], key_info: { 'test-client': {} } },
+    }));
+
+    await visit('/vault/access/oidc/assignments');
+
+    // Verify allow_all assignment has the is-builtin class for proper contrast
+    assert
+      .dom('[data-test-oidc-assignment-linked-block="allow_all"]')
+      .hasClass('is-builtin', 'allow_all assignment has is-builtin class for high contrast styling');
+
+    // Verify opacity is 1 (fully visible, not dimmed at 0.5)
+    const allowAllRow = find('[data-test-oidc-assignment-linked-block="allow_all"]');
+    const computedStyle = window.getComputedStyle(allowAllRow);
+    const opacity = parseFloat(computedStyle.opacity);
+    assert.strictEqual(opacity, 1, 'allow_all assignment row has opacity: 1 (fully visible, not dimmed)');
   });
 });
