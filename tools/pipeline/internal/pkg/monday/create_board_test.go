@@ -78,7 +78,7 @@ func TestCreateBoardReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -87,7 +87,7 @@ func TestCreateBoardReq_Run(t *testing.T) {
 	}
 
 	boardReq := func(kind BoardKind) *CreateBoardReq {
-		return &CreateBoardReq{BoardName: "vault-51558 new board", BoardKind: kind, retryDelay: time.Millisecond}
+		return &CreateBoardReq{BoardName: "vault-51558 new board", BoardKind: kind}
 	}
 	boardVars := func(kind string) map[string]any {
 		return map[string]any{"boardName": "vault-51558 new board", "boardKind": kind}

@@ -52,7 +52,7 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		req := &CreateItemReq{
 			BoardID:  "12345",
 			GroupID:  "topics",
@@ -86,7 +86,7 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		req := &CreateItemReq{
 			BoardID:  "12345",
 			ItemName: "New Item",
@@ -125,7 +125,7 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item"}
 
 		_, err := req.Run(context.Background(), client)
@@ -167,7 +167,7 @@ func TestCreateItemReq_Run(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 
-				client := graphql.NewClient(srv.URL, srv.Client())
+				client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 				req := &CreateItemReq{BoardID: "12345", GroupID: tc.groupID, ItemName: "New Item", Status: tc.status}
 
 				res, err := req.Run(context.Background(), client)
@@ -198,8 +198,8 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item", Status: "Not started", retryDelay: time.Millisecond}
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
+		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item", Status: "Not started"}
 
 		res, err := req.Run(context.Background(), client)
 		require.Nil(t, res)
@@ -232,8 +232,8 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item", Status: "Not started", retryDelay: time.Millisecond}
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
+		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item", Status: "Not started"}
 
 		res, err := req.Run(context.Background(), client)
 		require.NoError(t, err)
@@ -261,8 +261,8 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
-		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item", Status: "not started", retryDelay: time.Millisecond}
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
+		req := &CreateItemReq{BoardID: "12345", ItemName: "New Item", Status: "not started"}
 
 		res, err := req.Run(context.Background(), client)
 		require.Nil(t, res)
@@ -282,11 +282,10 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
+			BoardID:  "12345",
+			ItemName: "New Item",
 		}
 
 		res, err := req.Run(context.Background(), client)
@@ -313,11 +312,10 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
+			BoardID:  "12345",
+			ItemName: "New Item",
 		}
 
 		res, err := req.Run(context.Background(), client)
@@ -345,11 +343,10 @@ func TestCreateItemReq_Run(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		client := graphql.NewClient(srv.URL, srv.Client())
+		client := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		req := &CreateItemReq{
-			BoardID:    "12345",
-			ItemName:   "New Item",
-			retryDelay: time.Millisecond,
+			BoardID:  "12345",
+			ItemName: "New Item",
 		}
 
 		res, err := req.Run(context.Background(), client)

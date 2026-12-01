@@ -78,7 +78,7 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -89,7 +89,6 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 	subitemReq := &CreateSubitemReq{
 		ParentItemID: "1210003",
 		ItemName:     "Release Checklist",
-		retryDelay:   time.Millisecond,
 	}
 	subitemVars := map[string]any{
 		"parentItemId": "1210003",
@@ -113,7 +112,7 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			req := &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", Status: tc.status, retryDelay: time.Millisecond}
+			req := &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", Status: tc.status}
 			res, reqs, err := run(t, req, []serverReply{ok})
 			require.NoError(t, err)
 			require.Equal(t, subitemRes, res)
@@ -131,7 +130,7 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 	t.Run("status: retried attempts keep the status", func(t *testing.T) {
 		t.Parallel()
 
-		req := &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", Status: "Not started", retryDelay: time.Millisecond}
+		req := &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", Status: "Not started"}
 		res, reqs, err := run(t, req, []serverReply{httpErr(429), httpErr(429), ok})
 		require.NoError(t, err)
 		require.Equal(t, subitemRes, res)
@@ -148,7 +147,7 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 		t.Parallel()
 
 		missingLabel := serverReply{status: 200, body: `{"errors":[{"message":"missingLabel","extensions":{"code":"ColumnValueException"}}],"data":{"create_subitem":null}}`}
-		req := &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", Status: "not started", retryDelay: time.Millisecond}
+		req := &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", Status: "not started"}
 		res, reqs, err := run(t, req, []serverReply{missingLabel})
 		require.Nil(t, res)
 		require.ErrorContains(t, err, createSubitemErrorPrefix)

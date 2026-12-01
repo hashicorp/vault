@@ -11,9 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
-	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
 
@@ -31,9 +29,6 @@ const (
 type GetBoardReq struct {
 	// BoardID selects the board to read.
 	BoardID string
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // BoardColumn is one column of a board. Labels is only set for a status
@@ -65,12 +60,12 @@ type GetBoardRes struct {
 // Run reads the board. A board that does not exist returns ErrBoardNotFound.
 //
 // Retryable errors are retried for up to 5 attempts.
-func (r *GetBoardReq) Run(ctx context.Context, client *graphql.Client) (*GetBoardRes, error) {
+func (r *GetBoardReq) Run(ctx context.Context, client *Client) (*GetBoardRes, error) {
 	slog.Default().DebugContext(ctx, "Getting Monday board",
 		slog.String("board_id", r.BoardID),
 	)
 
-	b, err := getBoard(ctx, client, r.BoardID, r.retryDelay)
+	b, err := getBoard(ctx, client, r.BoardID)
 	if err != nil {
 		return nil, err
 	}
