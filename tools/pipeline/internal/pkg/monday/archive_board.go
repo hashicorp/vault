@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -38,9 +37,6 @@ type ArchiveBoardReq struct {
 	HardDelete bool
 	// DryRun reads and returns the board without changing it.
 	DryRun bool
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // ArchiveBoardRes describes the targeted board and what was done to it.
@@ -61,14 +57,14 @@ type ArchiveBoardRes struct {
 // Transient errors are retried for up to 5 attempts. A repeated archive_board
 // succeeds, but a repeated delete_board returns 403, so a hard delete retried
 // after a lost response can report that error even though the board is gone.
-func (r *ArchiveBoardReq) Run(ctx context.Context, client *graphql.Client) (*ArchiveBoardRes, error) {
+func (r *ArchiveBoardReq) Run(ctx context.Context, client *Client) (*ArchiveBoardRes, error) {
 	slog.Default().DebugContext(ctx, "Archiving Monday board",
 		slog.String("board_id", r.BoardID),
 		slog.Bool("hard_delete", r.HardDelete),
 		slog.Bool("dry_run", r.DryRun),
 	)
 
-	b, err := getBoard(ctx, client, r.BoardID, r.retryDelay)
+	b, err := getBoard(ctx, client, r.BoardID)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +101,7 @@ func (r *ArchiveBoardReq) Run(ctx context.Context, client *graphql.Client) (*Arc
 
 // mutate sends archive_board, or delete_board when HardDelete is set, and
 // reports which action was taken.
-func (r *ArchiveBoardReq) mutate(ctx context.Context, client *graphql.Client) (BoardAction, error) {
+func (r *ArchiveBoardReq) mutate(ctx context.Context, client *Client) (BoardAction, error) {
 	var archiveMutation struct {
 		ArchiveBoard struct {
 			ID string `graphql:"id"`
@@ -126,18 +122,7 @@ func (r *ArchiveBoardReq) mutate(ctx context.Context, client *graphql.Client) (B
 		"boardId": graphql.ID(r.BoardID),
 	}
 
-	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
-		func() error {
-			if err := client.Mutate(ctx, mutation, vars); err != nil {
-				slog.Default().DebugContext(ctx, name+" mutation failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			return nil
-		},
-	)
-	if err != nil {
+	if err := client.Mutate(ctx, idempotentPolicy, mutation, vars); err != nil {
 		return "", fmt.Errorf("%s mutation: %w", name, err)
 	}
 

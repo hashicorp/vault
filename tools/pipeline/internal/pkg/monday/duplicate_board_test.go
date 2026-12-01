@@ -78,7 +78,7 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -91,7 +91,6 @@ func TestDuplicateBoardReq_Run(t *testing.T) {
 			TemplateID:    "1111111111",
 			BoardName:     "vault-51558 copy",
 			DuplicateType: dupType,
-			retryDelay:    time.Millisecond,
 		}
 	}
 	dupVars := func(dupType string) map[string]any {

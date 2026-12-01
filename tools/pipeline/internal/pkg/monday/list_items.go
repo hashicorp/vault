@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -33,8 +32,6 @@ type ListItemsReq struct {
 	// IncludeSubitems also lists the subitems of each item, after their parent.
 	IncludeSubitems bool
 
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 	// firstOnly stops paging once an item has been listed.
 	firstOnly bool
 }
@@ -152,7 +149,7 @@ func listedAll[N listNode](nodes []N, parentID string) []ListedItem {
 // an empty list. Every page is fetched in one run because the cursor expires
 // after about 60 minutes. Each page request retries retryable errors for up to
 // 5 attempts.
-func (r *ListItemsReq) Run(ctx context.Context, client *graphql.Client) (*ListItemsRes, error) {
+func (r *ListItemsReq) Run(ctx context.Context, client *Client) (*ListItemsRes, error) {
 	slog.Default().DebugContext(ctx, "Listing Monday board items",
 		slog.String("board_id", r.BoardID),
 		slog.String("group_id", r.GroupID),
@@ -188,7 +185,7 @@ func (r *ListItemsReq) Run(ctx context.Context, client *graphql.Client) (*ListIt
 
 // listItems reads every page of items as node type N and flattens each item
 // followed by its subitems. The result is never nil.
-func listItems[N listNode](ctx context.Context, client *graphql.Client, r *ListItemsReq) ([]ListedItem, error) {
+func listItems[N listNode](ctx context.Context, client *Client, r *ListItemsReq) ([]ListedItem, error) {
 	var rules []ItemsQueryRule
 	if r.GroupID != "" {
 		rules = append(rules, ItemsQueryRule{ColumnID: "group", CompareValue: []string{r.GroupID}, Operator: "any_of"})
@@ -277,19 +274,8 @@ func appendNodes[N listNode](items []ListedItem, nodes []N, name string) []Liste
 }
 
 // query runs one items page query, retrying retryable errors.
-func (r *ListItemsReq) query(ctx context.Context, client *graphql.Client, q any, vars map[string]any) error {
-	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
-		func() error {
-			if err := client.Query(ctx, q, vars); err != nil {
-				slog.Default().DebugContext(ctx, "items page query failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			return nil
-		},
-	)
-	if err != nil {
+func (r *ListItemsReq) query(ctx context.Context, client *Client, q any, vars map[string]any) error {
+	if err := client.Query(ctx, idempotentPolicy, q, vars); err != nil {
 		return fmt.Errorf("items page query: %w", err)
 	}
 	return nil

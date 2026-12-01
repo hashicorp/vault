@@ -88,7 +88,7 @@ func TestArchiveBoardReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -166,13 +166,13 @@ func TestArchiveBoardReq_Run(t *testing.T) {
 			wantRes:      boardRes(BoardActionDeleted),
 		},
 		"no retry: HTTP 401 on the read sends no mutation": {
-			req:          &ArchiveBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
+			req:          &ArchiveBoardReq{BoardID: boardID},
 			replies:      []serverReply{httpErr(401)},
 			wantRequests: []wireRequest{read(boardID)},
 			wantErrMsg:   "boards query",
 		},
 		"no retry: GraphQL error on archive_board is returned": {
-			req:          &ArchiveBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
+			req:          &ArchiveBoardReq{BoardID: boardID},
 			replies:      []serverReply{ok(boardResponse), ok(archiveNotAllowedResp)},
 			wantRequests: []wireRequest{read(boardID), archive(boardID)},
 			wantErrMsg:   "archive_board mutation",

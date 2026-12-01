@@ -74,7 +74,7 @@ func TestUpdateItemReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -83,11 +83,10 @@ func TestUpdateItemReq_Run(t *testing.T) {
 	}
 
 	updateReq := &UpdateItemReq{
-		BoardID:    "1111111111",
-		ItemID:     "2222222222",
-		ColumnID:   "status",
-		Value:      "Done",
-		retryDelay: time.Millisecond,
+		BoardID:  "1111111111",
+		ItemID:   "2222222222",
+		ColumnID: "status",
+		Value:    "Done",
 	}
 	updateVars := map[string]any{
 		"boardId":  "1111111111",
@@ -193,7 +192,7 @@ func TestUpdateItemReq_Run_ColumnValues(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := req.Run(context.Background(), c)
 		return res, reqs, err
 	}
@@ -202,7 +201,6 @@ func TestUpdateItemReq_Run_ColumnValues(t *testing.T) {
 		BoardID:      boardID,
 		ItemID:       itemID,
 		ColumnValues: colValues,
-		retryDelay:   time.Millisecond,
 	}
 	colVars := map[string]any{
 		"boardId":      boardID,

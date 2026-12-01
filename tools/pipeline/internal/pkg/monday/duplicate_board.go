@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -24,9 +23,6 @@ type DuplicateBoardReq struct {
 	// DuplicateType controls what is copied from the template.
 	// Defaults to DuplicateBoardWithStructure when zero.
 	DuplicateType DuplicateBoardType
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // DuplicateBoardRes is the result of a DuplicateBoardReq.
@@ -40,7 +36,7 @@ type DuplicateBoardRes struct {
 // Run executes the duplicate_board mutation against the Monday.com API.
 // Transient errors (rate limits, server errors, complexity budget) are
 // retried with a fixed 5-second delay for up to 5 attempts.
-func (r *DuplicateBoardReq) Run(ctx context.Context, client *graphql.Client) (*DuplicateBoardRes, error) {
+func (r *DuplicateBoardReq) Run(ctx context.Context, client *Client) (*DuplicateBoardRes, error) {
 	dupType := r.DuplicateType
 	if dupType == "" {
 		dupType = DuplicateBoardWithStructure
@@ -67,24 +63,12 @@ func (r *DuplicateBoardReq) Run(ctx context.Context, client *graphql.Client) (*D
 		"boardName": graphql.String(r.BoardName),
 	}
 
-	var res *DuplicateBoardRes
-	err := doWithRetry(ctx, createPolicy, r.retryDelay,
-		func() error {
-			if err := client.Mutate(ctx, &mutation, vars); err != nil {
-				slog.Default().DebugContext(ctx, "duplicate_board mutation failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			res = &DuplicateBoardRes{
-				BoardID:   fmt.Sprintf("%v", mutation.DuplicateBoard.Board.ID),
-				BoardName: mutation.DuplicateBoard.Board.Name,
-			}
-			return nil
-		},
-	)
-	if err != nil {
+	if err := client.Mutate(ctx, createPolicy, &mutation, vars); err != nil {
 		return nil, fmt.Errorf("duplicate_board mutation: %w", err)
+	}
+	res := &DuplicateBoardRes{
+		BoardID:   fmt.Sprintf("%v", mutation.DuplicateBoard.Board.ID),
+		BoardName: mutation.DuplicateBoard.Board.Name,
 	}
 
 	slog.Default().DebugContext(ctx, "Monday.com board created",

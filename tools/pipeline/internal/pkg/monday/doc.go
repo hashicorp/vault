@@ -5,8 +5,10 @@
 //
 // # Retry policy
 //
-// Every API call goes through doWithRetry (retry.go) with one of two
-// policies. Delays and attempt counts are shared by both.
+// Every API call goes through Client.Query or Client.Mutate (client.go),
+// which require one of two retry policies. Choose the policy by the call's
+// side effects: would repeating it after a lost response change state twice?
+// Delays and attempt counts are shared by both.
 //
 //   - idempotentPolicy: queries, including standalone ones such as
 //     get-item-id, get-board and list-items, and the idempotent writes
@@ -18,13 +20,14 @@
 // No policy retries 400, 401, 403 or other GraphQL errors. Retry lives in a
 // helper rather than an http.RoundTripper because complexity errors arrive as
 // GraphQL errors in an HTTP 200 response. Policies are tested once in
-// retry_test.go.
+// retry_test.go and client_test.go, which also fails if code in this package
+// reaches the API without going through Client.
 //
 // # Testing
 //
 // Per-command tests cover flags, valid and invalid values, not found and
 // output shape. Protocol behavior such as retry on 503 or no retry on 401 is
-// tested once in retry_test.go, so do not repeat those rows per command. Keep
-// a row only when it guards a command-specific policy, for example that a
-// create command does not retry on 503.
+// tested once in retry_test.go and client_test.go, so do not repeat those rows
+// per command. Keep a row only when it guards a command-specific policy, for
+// example that a create command does not retry on 503.
 package monday

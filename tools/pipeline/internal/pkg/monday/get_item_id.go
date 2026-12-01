@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -23,9 +22,6 @@ type GetItemIDReq struct {
 	// name, listing the ids, instead of returning the first match. It reads
 	// every page of candidates. It does not apply to a parent-id lookup.
 	Unique bool
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // GetItemIDRes holds the located item ID and the ID of the board it lives on.
@@ -49,7 +45,7 @@ type ItemsQueryRule struct {
 	Operator     string   `json:"operator"`
 }
 
-func (r *GetItemIDReq) Run(ctx context.Context, client *graphql.Client) (*GetItemIDRes, error) {
+func (r *GetItemIDReq) Run(ctx context.Context, client *Client) (*GetItemIDRes, error) {
 	slog.Default().DebugContext(ctx, "Getting Monday board item_id",
 		slog.String("board_id", r.BoardID),
 		slog.String("item_name", r.ItemName),
@@ -67,8 +63,8 @@ func (r *GetItemIDReq) Run(ctx context.Context, client *graphql.Client) (*GetIte
 // It lists the board's items with ItemName as the filter. It stops at the first
 // match, or with Unique reads every page so duplicate names are visible. The
 // result's BoardID is the requested BoardID.
-func (r *GetItemIDReq) getByBoard(ctx context.Context, client *graphql.Client) (*GetItemIDRes, error) {
-	list, err := (&ListItemsReq{BoardID: r.BoardID, Name: r.ItemName, IDsOnly: true, firstOnly: !r.Unique, retryDelay: r.retryDelay}).Run(ctx, client)
+func (r *GetItemIDReq) getByBoard(ctx context.Context, client *Client) (*GetItemIDRes, error) {
+	list, err := (&ListItemsReq{BoardID: r.BoardID, Name: r.ItemName, IDsOnly: true, firstOnly: !r.Unique}).Run(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("querying item by item-name: %w", err)
 	}
@@ -93,7 +89,7 @@ func (r *GetItemIDReq) getByBoard(ctx context.Context, client *graphql.Client) (
 // getByParent returns the first subitem under the parent item whose name
 // matches ItemName exactly (copy names from the template to make sure whitespace matches).
 // The result's BoardID is the ID of the subitem board.
-func (r *GetItemIDReq) getByParent(ctx context.Context, client *graphql.Client) (*GetItemIDRes, error) {
+func (r *GetItemIDReq) getByParent(ctx context.Context, client *Client) (*GetItemIDRes, error) {
 	var query struct {
 		Items []struct {
 			Subitems []struct {
@@ -110,10 +106,7 @@ func (r *GetItemIDReq) getByParent(ctx context.Context, client *graphql.Client) 
 		"parentId": graphql.ID(r.ParentID),
 	}
 
-	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay, func() error {
-		return client.Query(ctx, &query, vars)
-	})
-	if err != nil {
+	if err := client.Query(ctx, idempotentPolicy, &query, vars); err != nil {
 		return nil, fmt.Errorf("querying subitem by parent-id: %w", err)
 	}
 

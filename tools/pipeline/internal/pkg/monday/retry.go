@@ -17,8 +17,8 @@ const maxAttempts = 5
 // with a retryable error.
 const defaultRetryDelay = 5 * time.Second
 
-// retryDelayOrDefault returns d, or defaultRetryDelay when d is zero. Requests
-// carry an unexported delay override so tests can shorten the wait.
+// retryDelayOrDefault returns d, or defaultRetryDelay when d is zero. The
+// Client carries an unexported delay override so tests can shorten the wait.
 func retryDelayOrDefault(d time.Duration) time.Duration {
 	if d == 0 {
 		return defaultRetryDelay
@@ -27,7 +27,8 @@ func retryDelayOrDefault(d time.Duration) time.Duration {
 }
 
 // retryPolicy reports whether an error from a Monday.com request is safe to
-// retry. Every call to the API selects one of the policies below.
+// retry. Every call to the API passes one of the policies below to
+// Client.Query or Client.Mutate, chosen by the call's side effects.
 //
 // Retry is applied at this layer, not in an http.RoundTripper, because
 // complexity-budget errors arrive as GraphQL errors in an HTTP 200 response
