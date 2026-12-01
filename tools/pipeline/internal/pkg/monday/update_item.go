@@ -6,6 +6,7 @@ package monday
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -19,6 +20,9 @@ type UpdateItemReq struct {
 	ItemID   string
 	ColumnID string
 	Value    string
+	// ColumnValues is a JSON object keyed by column id, sent through
+	// change_multiple_column_values. Mutually exclusive with ColumnID and Value.
+	ColumnValues string
 
 	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
 	retryDelay time.Duration
@@ -31,6 +35,28 @@ type UpdateItemRes struct {
 }
 
 func (r *UpdateItemReq) Run(ctx context.Context, client *graphql.Client) (*UpdateItemRes, error) {
+	if r.ColumnValues == "" {
+		return r.runSimple(ctx, client)
+	}
+
+	// Validate before any request is sent.
+	if r.ColumnID != "" || r.Value != "" {
+		return nil, errors.New("column values cannot be combined with a column id or value")
+	}
+	var cols map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(r.ColumnValues), &cols); err != nil {
+		return nil, fmt.Errorf("column values must be a JSON object: %w", err)
+	}
+	if len(cols) == 0 {
+		return nil, errors.New("column values must contain at least one column")
+	}
+
+	return r.runMultiple(ctx, client)
+}
+
+// runSimple sets a single column to a simple string value with
+// change_simple_column_value.
+func (r *UpdateItemReq) runSimple(ctx context.Context, client *graphql.Client) (*UpdateItemRes, error) {
 	slog.Default().DebugContext(ctx, "Updating Monday board column",
 		slog.String("board_id", r.BoardID),
 		slog.String("item_id", r.ItemID),
@@ -77,6 +103,58 @@ func (r *UpdateItemReq) Run(ctx context.Context, client *graphql.Client) (*Updat
 		slog.String("item_id", res.ItemID),
 		slog.String("item_name", res.ItemName),
 		slog.String("value", res.NewValue),
+	)
+
+	return res, nil
+}
+
+// runMultiple sets one or more columns, of any type, with
+// change_multiple_column_values. Setting column values is idempotent, so the
+// general isRetryableError policy applies.
+func (r *UpdateItemReq) runMultiple(ctx context.Context, client *graphql.Client) (*UpdateItemRes, error) {
+	slog.Default().DebugContext(ctx, "Updating Monday board columns",
+		slog.String("board_id", r.BoardID),
+		slog.String("item_id", r.ItemID),
+		slog.String("column_values", r.ColumnValues),
+	)
+
+	var mutation struct {
+		ChangeMultipleColumnValues struct {
+			ID   graphql.ID `graphql:"id"`
+			Name string     `graphql:"name"`
+		} `graphql:"change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $columnValues)"`
+	}
+
+	vars := map[string]any{
+		"boardId":      graphql.ID(r.BoardID),
+		"itemId":       graphql.ID(r.ItemID),
+		"columnValues": columnValuesJSON(r.ColumnValues),
+	}
+
+	var res *UpdateItemRes
+	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
+		func() error {
+			if err := client.Mutate(ctx, &mutation, vars); err != nil {
+				slog.Default().DebugContext(ctx, "change_multiple_column_values mutation failed",
+					slog.String("error", err.Error()),
+				)
+				return err
+			}
+			res = &UpdateItemRes{
+				ItemID:   fmt.Sprintf("%v", mutation.ChangeMultipleColumnValues.ID),
+				ItemName: mutation.ChangeMultipleColumnValues.Name,
+				NewValue: r.ColumnValues,
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("change_multiple_column_values mutation: %w", err)
+	}
+
+	slog.Default().DebugContext(ctx, "Column values updated",
+		slog.String("item_id", res.ItemID),
+		slog.String("item_name", res.ItemName),
 	)
 
 	return res, nil
