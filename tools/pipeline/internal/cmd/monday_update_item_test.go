@@ -14,8 +14,9 @@ import (
 )
 
 // TestMondayUpdateItemCmd_FlagParsing verifies that required flags are enforced,
-// that --board-id, --item-id, --column-id, and --value are all populated, and
-// that --github-output is correctly parsed when set.
+// that --board-id, --item-id, --column-id, --value and --column-values are all
+// populated, that --column-values is mutually exclusive with --column-id and
+// --value, and that --github-output is correctly parsed when set.
 func TestMondayUpdateItemCmd_FlagParsing(t *testing.T) {
 	t.Parallel()
 
@@ -25,6 +26,7 @@ func TestMondayUpdateItemCmd_FlagParsing(t *testing.T) {
 		wantItemID       string
 		wantColumnID     string
 		wantValue        string
+		wantColumnValues string
 		wantGithubOutput bool
 		wantErr          bool
 	}{
@@ -59,6 +61,24 @@ func TestMondayUpdateItemCmd_FlagParsing(t *testing.T) {
 			wantValue:        "4040555",
 			wantGithubOutput: true,
 		},
+		"--column-values alone is valid": {
+			args:             []string{"--board-id", "1010222", "--item-id", "2020333", "--column-values", `{"status":{"label":"Done"}}`},
+			wantBoardID:      "1010222",
+			wantItemID:       "2020333",
+			wantColumnValues: `{"status":{"label":"Done"}}`,
+		},
+		"--column-values with --column-id is a usage error": {
+			args:    []string{"--board-id", "1010222", "--item-id", "2020333", "--column-id", "status", "--column-values", `{}`},
+			wantErr: true,
+		},
+		"--column-values with --value is a usage error": {
+			args:    []string{"--board-id", "1010222", "--item-id", "2020333", "--value", "Done", "--column-values", `{}`},
+			wantErr: true,
+		},
+		"neither --column-id nor --column-values is a usage error": {
+			args:    []string{"--board-id", "1010222", "--item-id", "2020333"},
+			wantErr: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -91,6 +111,10 @@ func TestMondayUpdateItemCmd_FlagParsing(t *testing.T) {
 			value, err := cmd.Flags().GetString("value")
 			require.NoError(t, err)
 			require.Equal(t, tc.wantValue, value)
+
+			columnValues, err := cmd.Flags().GetString("column-values")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantColumnValues, columnValues)
 
 			githubOutput, err := cmd.Flags().GetBool("github-output")
 			require.NoError(t, err)
