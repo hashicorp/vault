@@ -13,7 +13,7 @@
 
 {{#each this.model.assignments as |assignment|}}
   <LinkedBlock
-    class="list-item-row {{if (eq assignment 'allow_all') 'is-disabled'}}"
+    class="list-item-row {{if (eq assignment 'allow_all') 'is-builtin'}}"
     @params={{array "vault.cluster.access.oidc.assignments.assignment.details" assignment}}
     @disabled={{eq assignment "allow_all"}}
     data-test-oidc-assignment-linked-block={{assignment}}
