@@ -163,7 +163,7 @@ require (
 	github.com/hashicorp/vault-plugin-auth-oci v0.22.1
 	github.com/hashicorp/vault-plugin-database-couchbase v0.17.1
 	github.com/hashicorp/vault-plugin-database-elasticsearch v0.21.1
-	github.com/hashicorp/vault-plugin-database-mongodbatlas v0.18.1
+	github.com/hashicorp/vault-plugin-database-mongodbatlas v0.18.2-0.20261201002753-eea88f949c69
 	github.com/hashicorp/vault-plugin-database-redis v0.9.1
 	github.com/hashicorp/vault-plugin-database-redis-elasticache v0.10.1
 	github.com/hashicorp/vault-plugin-database-snowflake v0.17.1
@@ -230,7 +230,7 @@ require (
 	go.etcd.io/etcd/client/v2 v2.305.33
 	go.etcd.io/etcd/client/v3 v3.7.1
 	go.mongodb.org/atlas v0.38.0
-	go.mongodb.org/mongo-driver v1.17.9
+	go.mongodb.org/mongo-driver v1.17.10
 	go.opencensus.io v0.24.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
@@ -508,7 +508,7 @@ require (
 	github.com/moby/term v0.5.2 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
-	github.com/mongodb-forks/digest v1.1.0 // indirect
+	github.com/mongodb-forks/digest v1.2.1 // indirect
 	github.com/montanaflynn/stats v0.7.1 // indirect
 	github.com/mtibben/percent v0.2.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
