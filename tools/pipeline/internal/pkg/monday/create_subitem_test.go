@@ -20,11 +20,10 @@ import (
 // httptest server standing in for Monday.com. It asserts the exact mutation
 // and variables sent on the wire (ID!, String! and JSON! variable types, with
 // column_values always an empty JSON object), that the response is mapped into
-// CreateSubitemRes, and the retry behavior: 429 and 5xx responses and
-// complexity-budget errors are retried and then succeed, retryable errors give
-// up after 5 attempts, non-retryable HTTP and GraphQL errors (HTTP 200 with an
-// errors array, such as a missing parent item) are sent exactly once, and
-// cancelling the context stops further retries.
+// CreateSubitemRes, that a 503 is not retried (creates are not idempotent), and
+// that non-retryable GraphQL errors (HTTP 200 with an errors array, such as a
+// missing parent item) are surfaced after one request. Generic retry behavior
+// is covered in retry_test.go.
 func TestCreateSubitemReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -56,18 +55,13 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 	}
 
 	ok := serverReply{status: 200, body: successResponse}
-	complexity := serverReply{status: 200, body: complexityResponse}
 	httpErr := func(status int) serverReply { return serverReply{status: status, body: `{}`} }
 
 	// run executes req against an httptest server that answers each request
 	// with the next reply (the last reply repeats), and returns the result
-	// along with every request the server saw. When cancelOnRequest is set the
-	// server cancels the request's context as soon as it receives a request.
-	run := func(t *testing.T, req *CreateSubitemReq, replies []serverReply, cancelOnRequest bool) (*CreateSubitemRes, []wireRequest, error) {
+	// along with every request the server saw.
+	run := func(t *testing.T, req *CreateSubitemReq, replies []serverReply) (*CreateSubitemRes, []wireRequest, error) {
 		t.Helper()
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-
 		var mu sync.Mutex
 		var reqs []wireRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,9 +72,6 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 			n := len(reqs)
 			mu.Unlock()
 
-			if cancelOnRequest {
-				cancel()
-			}
 			rep := replies[min(n-1, len(replies)-1)]
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(rep.status)
@@ -89,7 +80,7 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 		t.Cleanup(srv.Close)
 		c := graphql.NewClient(srv.URL, srv.Client())
 
-		res, err := req.Run(ctx, c)
+		res, err := req.Run(context.Background(), c)
 		mu.Lock()
 		defer mu.Unlock()
 		return res, append([]wireRequest(nil), reqs...), err
@@ -108,69 +99,29 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 	subitemRes := &CreateSubitemRes{SubitemID: "3333333333"}
 
 	for name, tc := range map[string]struct {
-		req             *CreateSubitemReq
-		replies         []serverReply // the last reply repeats
-		cancelOnRequest bool
-		wantCalls       int
-		wantRes         *CreateSubitemRes
-		wantErr         string
-		wantCanceled    bool
+		req       *CreateSubitemReq
+		replies   []serverReply // the last reply repeats
+		wantCalls int
+		wantRes   *CreateSubitemRes
+		wantErr   string
 	}{
 		"success: response mapped into result": {
 			req: subitemReq, replies: []serverReply{ok}, wantCalls: 1, wantRes: subitemRes,
 		},
-		"retry: HTTP 429 then success": {
-			req: subitemReq, replies: []serverReply{httpErr(429), ok}, wantCalls: 2, wantRes: subitemRes,
-		},
-		"retry: HTTP 500 then success": {
-			req: subitemReq, replies: []serverReply{httpErr(500), ok}, wantCalls: 2, wantRes: subitemRes,
-		},
-		"retry: HTTP 503 then success": {
-			req: subitemReq, replies: []serverReply{httpErr(503), ok}, wantCalls: 2, wantRes: subitemRes,
-		},
-		"retry: complexity budget error then success": {
-			req: subitemReq, replies: []serverReply{complexity, ok}, wantCalls: 2, wantRes: subitemRes,
-		},
-		"retry: two failures then success": {
-			req: subitemReq, replies: []serverReply{httpErr(502), httpErr(504), ok}, wantCalls: 3, wantRes: subitemRes,
-		},
-		"retry: retryable HTTP error exhausts 5 attempts": {
-			req: subitemReq, replies: []serverReply{httpErr(503)}, wantCalls: 5, wantErr: createSubitemErrorPrefix,
-		},
-		"retry: retryable GraphQL error exhausts 5 attempts": {
-			req: subitemReq, replies: []serverReply{complexity}, wantCalls: 5, wantErr: "omplexity",
-		},
-		"no retry: HTTP 400": {
-			req: subitemReq, replies: []serverReply{httpErr(400)}, wantCalls: 1, wantErr: createSubitemErrorPrefix,
-		},
-		"no retry: HTTP 401": {
-			req: subitemReq, replies: []serverReply{{status: 401, body: unauthorizedResponse}}, wantCalls: 1,
-			wantErr: createSubitemErrorPrefix,
-		},
-		"no retry: HTTP 403": {
-			req: subitemReq, replies: []serverReply{httpErr(403)}, wantCalls: 1, wantErr: createSubitemErrorPrefix,
+		// Creates have no idempotency key, so a 5xx after a committed create
+		// would make a duplicate. Only 429 and complexity errors are retried.
+		"no retry: HTTP 503 (create is not idempotent)": {
+			req: subitemReq, replies: []serverReply{httpErr(503)}, wantCalls: 1, wantErr: createSubitemErrorPrefix,
 		},
 		"no retry: GraphQL item not found in 200 response": {
 			req: subitemReq, replies: []serverReply{{status: 200, body: itemNotFoundResp}}, wantCalls: 1,
 			wantErr: "Item not found",
 		},
-		"cancel: cancelled context stops retrying": {
-			// The server cancels the context as soon as it receives the
-			// request and replies with a retryable 503. Run must return the
-			// cancellation without a second attempt and without waiting out
-			// the hour-long retry delay (otherwise the test would hang).
-			req:             &CreateSubitemReq{ParentItemID: "1210003", ItemName: "Release Checklist", retryDelay: time.Hour},
-			replies:         []serverReply{httpErr(503)},
-			cancelOnRequest: true,
-			wantCalls:       1,
-			wantErr:         createSubitemErrorPrefix,
-			wantCanceled:    true,
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			res, reqs, err := run(t, tc.req, tc.replies, tc.cancelOnRequest)
+			res, reqs, err := run(t, tc.req, tc.replies)
 
 			// Make sure retryable errors are retried and everything else is sent once
 			require.Len(t, reqs, tc.wantCalls, "unexpected number of requests")
@@ -183,9 +134,6 @@ func TestCreateSubitemReq_Run(t *testing.T) {
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Nil(t, res)
-				if tc.wantCanceled {
-					require.ErrorIs(t, err, context.Canceled)
-				}
 				return
 			}
 			require.NoError(t, err)

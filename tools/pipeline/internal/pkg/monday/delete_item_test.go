@@ -43,7 +43,6 @@ func TestDeleteItemReq_Run(t *testing.T) {
 		sameNameListResponse = `{"data":{"boards":[{"items_page":{"cursor":null,"items":[{"id":"2222222222","name":"Test item"},{"id":"3333333333","name":"Test item"}]}}]}}`
 		notFoundResponse     = `{"data":{"items":[]}}`
 		deleteResponse       = `{"data":{"delete_item":{"id":"2222222222"}}}`
-		deleteNotFoundResp   = `{"errors":[{"message":"Item not found","locations":[{"line":1,"column":21}],"path":["delete_item"],"extensions":{"code":"InvalidItemIdException","status_code":200,"error_data":{"item_id":2222222222}}}],"data":{"delete_item":null}}`
 	)
 
 	// wireRequest is the GraphQL request body that Run() sends to the server.
@@ -206,33 +205,19 @@ func TestDeleteItemReq_Run(t *testing.T) {
 				Deleted:      true,
 			},
 		},
-		"retry: HTTP 503 on the read then success": {
-			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item", retryDelay: time.Millisecond},
-			replies:      []serverReply{httpErr(503), ok(itemResponse), ok(deleteResponse)},
-			wantRequests: []wireRequest{read(itemID), read(itemID), del(itemID)},
-			wantRes:      &deletedItemRes,
-		},
-		"retry: HTTP 503 on the delete then success": {
-			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item", retryDelay: time.Millisecond},
-			replies:      []serverReply{ok(itemResponse), httpErr(503), ok(deleteResponse)},
-			wantRequests: []wireRequest{read(itemID), del(itemID), del(itemID)},
-			wantRes:      &deletedItemRes,
-		},
 		"no retry: HTTP 401 on the read sends no mutation": {
 			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item", retryDelay: time.Millisecond},
 			replies:      []serverReply{httpErr(401)},
 			wantRequests: []wireRequest{read(itemID)},
 			wantErrMsg:   "items query",
 		},
-		"delete fails: response lost, then the retry finds no item": {
-			// The first delete succeeds on Monday.com but the client sees a
-			// 503, so it retries. The item is already gone, so the retry gets
-			// "Item not found", which is not retryable. Run reports the
-			// failure even though the item was deleted.
+		"delete: response lost, then the retry succeeds": {
+			// Monday.com accepts a repeated delete_item, so a retry after a
+			// lost response returns success.
 			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item", retryDelay: time.Millisecond},
-			replies:      []serverReply{ok(itemResponse), httpErr(503), ok(deleteNotFoundResp)},
+			replies:      []serverReply{ok(itemResponse), httpErr(503), ok(deleteResponse)},
 			wantRequests: []wireRequest{read(itemID), del(itemID), del(itemID)},
-			wantErrMsg:   "delete_item mutation",
+			wantRes:      &deletedItemRes,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -54,7 +53,7 @@ func (r *UpdateItemReq) Run(ctx context.Context, client *graphql.Client) (*Updat
 	}
 
 	var res *UpdateItemRes
-	err := retry.Do(
+	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
 		func() error {
 			if err := client.Mutate(ctx, &mutation, vars); err != nil {
 				slog.Default().DebugContext(ctx, "change_simple_column_value mutation failed",
@@ -69,12 +68,6 @@ func (r *UpdateItemReq) Run(ctx context.Context, client *graphql.Client) (*Updat
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("change_simple_column_value mutation: %w", err)

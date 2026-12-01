@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -79,7 +78,7 @@ func (r *CreateBoardReq) Run(ctx context.Context, client *graphql.Client) (*Crea
 	}
 
 	var res *CreateBoardRes
-	err := retry.Do(
+	err := doWithRetry(ctx, createPolicy, r.retryDelay,
 		func() error {
 			if err := client.Mutate(ctx, &mutation, vars); err != nil {
 				slog.Default().DebugContext(ctx, "create_board mutation failed",
@@ -93,12 +92,6 @@ func (r *CreateBoardReq) Run(ctx context.Context, client *graphql.Client) (*Crea
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create_board mutation: %w", err)
