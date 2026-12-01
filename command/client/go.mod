@@ -72,7 +72,7 @@ require (
 	golang.org/x/text v0.43.0
 	google.golang.org/api v0.299.0
 	google.golang.org/grpc v1.85.0
-	k8s.io/utils v0.0.0-20251002143259-bc988d571ff4
+	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 )
 
 require (
