@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/stretchr/testify/require"
@@ -20,8 +19,7 @@ import (
 // subitem ids, and a subitem returns its parent id on the subitem board. Because
 // items(ids:) is not scoped to a board, an item that is on a different board is
 // rejected with ErrBoardMismatch instead of being returned. A missing item
-// returns ErrItemNotFound. A 503 is retried using the retryDelay override, and
-// a 401 is not retried.
+// returns ErrItemNotFound. Retry behavior is covered in retry_test.go.
 func TestGetItemReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -51,7 +49,6 @@ func TestGetItemReq_Run(t *testing.T) {
 	}
 
 	ok := func(body string) serverReply { return serverReply{status: 200, body: body} }
-	httpErr := func(status int) serverReply { return serverReply{status: status, body: `{}`} }
 
 	// run executes req against an httptest server that answers each request
 	// with the next reply (the last reply repeats), and returns the result
@@ -139,18 +136,6 @@ func TestGetItemReq_Run(t *testing.T) {
 			replies:      []serverReply{ok(notFoundResponse)},
 			wantRequests: 1,
 			wantErr:      ErrItemNotFound,
-		},
-		"retry: HTTP 503 then success": {
-			req:          &GetItemReq{BoardID: boardID, ItemID: itemID, retryDelay: time.Millisecond},
-			replies:      []serverReply{httpErr(503), ok(parentResponse)},
-			wantRequests: 2,
-			wantRes:      parentRes,
-		},
-		"no retry: HTTP 401": {
-			req:          &GetItemReq{BoardID: boardID, ItemID: itemID, retryDelay: time.Millisecond},
-			replies:      []serverReply{httpErr(401)},
-			wantRequests: 1,
-			wantErrMsg:   "items query",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
