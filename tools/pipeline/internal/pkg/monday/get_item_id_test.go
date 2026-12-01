@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/stretchr/testify/require"
@@ -21,13 +22,14 @@ import (
 // requested board, the parent path returns the subitem board), that duplicate
 // names return the first match, that names are matched exactly (including
 // whitespace), and that a missing board, parent or item, a GraphQL error in a
-// 200 response, and an HTTP error each return an error after a single request.
+// 200 response, and an HTTP error each return an error. The board lookup
+// retries a 500, the parent lookup does not.
 func TestGetItemIDReq_Run(t *testing.T) {
 	t.Parallel()
 
 	const (
 		// The queries that Run() should be sending for the different cases
-		boardQuery  = `query ($boardId:ID!$queryParams:ItemsQuery!){boards(ids:[$boardId]){items_page(limit:100, query_params:$queryParams){items{id,name}}}}`
+		boardQuery  = `query ($boardId:ID!$queryParams:ItemsQuery!){boards(ids:[$boardId]){items_page(limit:100, query_params:$queryParams){cursor,items{id,name}}}}`
 		parentQuery = `query ($parentId:ID!){items(ids:[$parentId]){subitems{id,name,board{id}}}}`
 
 		// Response bodies for the different cases. missingBoardResponse,
@@ -61,7 +63,6 @@ func TestGetItemIDReq_Run(t *testing.T) {
 
 	// lookup runs req against an httptest server that replies with status and
 	// body, and returns the result along with every request the server saw.
-	// get-item-id does not retry, so callers expect exactly one request.
 	lookup := func(t *testing.T, req *GetItemIDReq, status int, body string) (*GetItemIDRes, []wireRequest, error) {
 		t.Helper()
 		var reqs []wireRequest
@@ -80,7 +81,7 @@ func TestGetItemIDReq_Run(t *testing.T) {
 	}
 
 	boardReq := func(itemName string) *GetItemIDReq {
-		return &GetItemIDReq{BoardID: "1010222", ItemName: itemName}
+		return &GetItemIDReq{BoardID: "1010222", ItemName: itemName, retryDelay: time.Millisecond}
 	}
 	parentReq := func(itemName string) *GetItemIDReq {
 		return &GetItemIDReq{ParentID: "5050606", ItemName: itemName}
@@ -130,7 +131,7 @@ func TestGetItemIDReq_Run(t *testing.T) {
 		},
 		"board: board not found": {
 			req: boardReq("Release Checklist"), status: 200, body: missingBoardResponse,
-			wantQuery: boardQuery, wantVars: boardVars("Release Checklist"), wantErr: "board 1010222 not found",
+			wantQuery: boardQuery, wantVars: boardVars("Release Checklist"), wantErr: "board not found: board 1010222",
 		},
 		"board: graphql error in 200 response": {
 			req: boardReq("Release Checklist"), status: 200, body: `{"errors":[{"message":"Not authenticated"}]}`,
@@ -182,8 +183,12 @@ func TestGetItemIDReq_Run(t *testing.T) {
 
 			res, reqs, err := lookup(t, tc.req, tc.status, tc.body)
 
-			// Make sure no retries on query
-			require.Len(t, reqs, 1, "expected exactly one request")
+			// The board lookup retries a 500, the parent lookup does not.
+			wantReqs := 1
+			if tc.status == 500 && tc.req.ParentID == "" {
+				wantReqs = 5
+			}
+			require.Len(t, reqs, wantReqs)
 			// Make sure the correct query and variables are sent given either the board-id or parent-id request
 			require.Equal(t, tc.wantQuery, reqs[0].Query)
 			require.Equal(t, tc.wantVars, reqs[0].Variables)
@@ -199,4 +204,109 @@ func TestGetItemIDReq_Run(t *testing.T) {
 			require.Equal(t, tc.wantBoard, res.BoardID)
 		})
 	}
+}
+
+// TestGetItemIDReq_Run_Pagination verifies that get-item-id follows the page
+// cursor when the first page of server-side name matches has no exact match,
+// and stops fetching once an exact match is found.
+func TestGetItemIDReq_Run_Pagination(t *testing.T) {
+	t.Parallel()
+
+	const (
+		page1 = `{"data":{"boards":[{"items_page":{"cursor":"CUR1","items":[{"id":"111","name":"release checklist"}]}}]}}`
+		page2 = `{"data":{"next_items_page":{"cursor":null,"items":[{"id":"222","name":"Release Checklist"}]}}}`
+	)
+
+	type wireRequest struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+
+	run := func(t *testing.T, name string, replies []string) (*GetItemIDRes, []wireRequest, error) {
+		t.Helper()
+		var reqs []wireRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var got wireRequest
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			reqs = append(reqs, got)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(replies[min(len(reqs)-1, len(replies)-1)]))
+		}))
+		t.Cleanup(srv.Close)
+		c := graphql.NewClient(srv.URL, srv.Client())
+		res, err := (&GetItemIDReq{BoardID: "1010222", ItemName: name}).Run(context.Background(), c)
+		return res, reqs, err
+	}
+
+	t.Run("match on first page does not fetch more", func(t *testing.T) {
+		t.Parallel()
+
+		res, reqs, err := run(t, "release checklist", []string{page1, page2})
+		require.NoError(t, err)
+		require.Equal(t, "111", res.ItemID)
+		require.Len(t, reqs, 1)
+	})
+
+	t.Run("match on second page", func(t *testing.T) {
+		t.Parallel()
+
+		res, reqs, err := run(t, "Release Checklist", []string{page1, page2})
+		require.NoError(t, err)
+		require.Equal(t, "222", res.ItemID)
+		require.Len(t, reqs, 2)
+		require.Contains(t, reqs[1].Query, "next_items_page(limit:100, cursor:$cursor)")
+		require.Equal(t, "CUR1", reqs[1].Variables["cursor"])
+	})
+
+	t.Run("no match after the last page", func(t *testing.T) {
+		t.Parallel()
+
+		_, reqs, err := run(t, "Missing", []string{page1, page2})
+		require.ErrorContains(t, err, "couldn't find id for item Missing")
+		require.Len(t, reqs, 2)
+	})
+}
+
+// TestGetItemIDReq_Run_Unique verifies that Unique reads every page and fails,
+// listing the ids, when more than one item has the exact name.
+func TestGetItemIDReq_Run_Unique(t *testing.T) {
+	t.Parallel()
+
+	const (
+		page1 = `{"data":{"boards":[{"items_page":{"cursor":"CUR1","items":[{"id":"111","name":"Release Checklist"},{"id":"112","name":"release checklist"}]}}]}}`
+		dup   = `{"data":{"next_items_page":{"cursor":null,"items":[{"id":"222","name":"Release Checklist"}]}}}`
+		none  = `{"data":{"next_items_page":{"cursor":null,"items":[]}}}`
+	)
+
+	run := func(t *testing.T, replies []string) (*GetItemIDRes, int, error) {
+		t.Helper()
+		var n int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(replies[min(n-1, len(replies)-1)]))
+		}))
+		t.Cleanup(srv.Close)
+		c := graphql.NewClient(srv.URL, srv.Client())
+		res, err := (&GetItemIDReq{BoardID: "1010222", ItemName: "Release Checklist", Unique: true}).Run(context.Background(), c)
+		return res, n, err
+	}
+
+	t.Run("duplicates across pages are an error listing ids", func(t *testing.T) {
+		t.Parallel()
+
+		res, n, err := run(t, []string{page1, dup})
+		require.Nil(t, res)
+		require.Equal(t, 2, n)
+		require.ErrorContains(t, err, `2 items are named "Release Checklist" on board 1010222, ids: 111, 222`)
+	})
+
+	t.Run("a single match is returned after reading every page", func(t *testing.T) {
+		t.Parallel()
+
+		res, n, err := run(t, []string{page1, none})
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+		require.Equal(t, "111", res.ItemID)
+	})
 }
