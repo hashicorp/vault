@@ -515,8 +515,8 @@ github.com/go-task/slim-sprig v0.0.0-20210107165309-348f09dbbbc0/go.mod h1:fyg78
 github.com/go-task/slim-sprig/v3 v3.0.0 h1:sUs3vkvUymDpBKi3qH1YSqBQk9+9D/8M2mN1vB6EwHI=
 github.com/go-task/slim-sprig/v3 v3.0.0/go.mod h1:W848ghGpv3Qj3dhTPRyJypKRiqCdHZiAzKg9hl15HA8=
 github.com/go-test/deep v1.0.2/go.mod h1:wGDj63lr65AM2AQyKZd/NYHGb0R+1RLqB8NKt3aSFNA=
-github.com/go-test/deep v1.1.1 h1:0r/53hagsehfO4bzD2Pgr/+RgHqhmf+k1Bpse2cTu1U=
-github.com/go-test/deep v1.1.1/go.mod h1:5C2ZWiW0ErCdrYzpqxLbTX7MG14M9iiw8DgHncVwcsE=
+github.com/go-test/deep v1.1.2 h1:JUuyv17rKrqYfLFnP9A4Yh6hw0635ugB93bMg2bwuDQ=
+github.com/go-test/deep v1.1.2/go.mod h1:lwVFiFFWPjydTsV3xGJ/YTQsnWwi8zxBFM+gOVcwINE=
 github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
 github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
 github.com/go-zookeeper/zk v1.0.3 h1:7M2kwOsc//9VeeFiPtf+uSJlVpU66x9Ba5+8XK7/TDg=
@@ -868,8 +868,8 @@ github.com/hashicorp/vault-plugin-secrets-kubernetes v0.14.1 h1:MJ+4T14WNXr3f8UC
 github.com/hashicorp/vault-plugin-secrets-kubernetes v0.14.1/go.mod h1:seIxoPQIbZ/W00/4eMOr2NCGI9sd94mnrMNHmwDhSGE=
 github.com/hashicorp/vault-plugin-secrets-kv v0.27.1 h1:KiIoFw2xDAdTpWgbEYLvd21uq0XWRmxIZ+DcYYlwLL0=
 github.com/hashicorp/vault-plugin-secrets-kv v0.27.1/go.mod h1:zVlTpIvClqWCZ9kyX685P1NkkwFZatm+DNmtVVpz7lM=
-github.com/hashicorp/vault-plugin-secrets-mongodbatlas v0.18.1 h1:1FqS7HhcUtVpwUjaWpaFB7IuVCb9i3qjapLiOxy0irQ=
-github.com/hashicorp/vault-plugin-secrets-mongodbatlas v0.18.1/go.mod h1:iDDcmy9PjEfQvTgMUy8jUSW0NVpfi2+2WJpmOjKkVlE=
+github.com/hashicorp/vault-plugin-secrets-mongodbatlas v0.18.2-0.20261201002740-96fd30eed116 h1:95g8mBSaBY95e1bJf5sNIkvvx6PtjKJ7o2ovnkWt1S0=
+github.com/hashicorp/vault-plugin-secrets-mongodbatlas v0.18.2-0.20261201002740-96fd30eed116/go.mod h1:mbBffTfuI9Vp+DPZzHaiG3ccl1vb6obOIr95TVHRqAM=
 github.com/hashicorp/vault-plugin-secrets-openldap v0.19.0 h1:i8FKItWscn4D/f2KwZkVlNQ7DqX5nwu40bM2H9ReZ28=
 github.com/hashicorp/vault-plugin-secrets-openldap v0.19.0/go.mod h1:HO9g8SO9blk3ayPBaHA0dIo4YgpASSkY7fy2DEY57bI=
 github.com/hashicorp/vault-plugin-secrets-terraform v0.15.1 h1:5jZd6JccwDm26li+/KCBSCSpMohmklRV/Ed/mKXRNVM=
@@ -1086,8 +1086,8 @@ github.com/modern-go/reflect2 v1.0.2/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjY
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8=
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
 github.com/modocache/gover v0.0.0-20171022184752-b58185e213c5/go.mod h1:caMODM3PzxT8aQXRPkAt8xlV/e7d7w8GM5g0fa5F0D8=
-github.com/mongodb-forks/digest v1.1.0 h1:7eUdsR1BtqLv0mdNm4OXs6ddWvR4X2/OsLwdKksrOoc=
-github.com/mongodb-forks/digest v1.1.0/go.mod h1:rb+EX8zotClD5Dj4NdgxnJXG9nwrlx3NWKJ8xttz1Dg=
+github.com/mongodb-forks/digest v1.2.1 h1:0luzO2o6pYTRKssS6nXQNW3IJhy9zEUWhgJjc7ii3ek=
+github.com/mongodb-forks/digest v1.2.1/go.mod h1:2DybgaymXifU4fyhwS/aBr83nBAvFUpbnb9THQ0VIvU=
 github.com/montanaflynn/stats v0.7.1 h1:etflOAAHORrCC44V+aR6Ftzort912ZU+YLiSTuV8eaE=
 github.com/montanaflynn/stats v0.7.1/go.mod h1:etXPPgVO6n31NxCd9KQUMvCM+ve0ruNzt6R8Bnaayow=
 github.com/morikuni/aec v1.0.0 h1:nP9CBfwrvYnBRgY6qfDQkygYDmYwOilePFkwzv4dU8A=
