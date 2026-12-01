@@ -33,7 +33,6 @@ export default Route.extend({
       const error = await this.api.parseError(e);
       throw {
         backend,
-        httpStatus: error.status,
         ...error,
       };
     }

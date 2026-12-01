@@ -20,13 +20,13 @@ interface Args {
 
 type ApplicationError = {
   errorURL?: string; // Added by application route error() method
-  httpStatus: number; // Set by the route or component that threw the error
+  status: number; // Set by the route or component that threw the error
   path: string; // Set by the route or component that threw the error
 };
 
 type NotFoundRouteError = {
   errors?: string[]; // Rendered as error details when a route sets them
-  httpStatus: number;
+  status: number;
   path: string;
 };
 
@@ -70,9 +70,6 @@ export default class PageErrorComponent extends Component<Args> {
   get errorCode() {
     if (!this.error) {
       return '';
-    }
-    if ('httpStatus' in this.error) {
-      return this.error.httpStatus;
     }
     if ('status' in this.error) {
       return this.error.status;

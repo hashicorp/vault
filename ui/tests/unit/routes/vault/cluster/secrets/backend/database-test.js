@@ -75,7 +75,7 @@ module('Unit | Route | vault/cluster/secrets/backend database', function (hooks)
 
       await assert.rejects(
         this.route.fetchDatabaseConnections('database', 1),
-        (error) => error.httpStatus === 403 && error.message === 'permission denied',
+        (error) => error.status === 403 && error.message === 'permission denied',
         'the error substate can render the forbidden view'
       );
     });

@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -75,7 +74,7 @@ func (r *CreateItemReq) Run(ctx context.Context, client *graphql.Client) (*Creat
 	// request is identical to the pre-status mutation, so existing callers are
 	// unaffected. With one, column_values carries the label in the same call.
 	var res *CreateItemRes
-	err := retry.Do(
+	err := doWithRetry(ctx, createPolicy, r.retryDelay,
 		func() error {
 			var (
 				id   graphql.ID
@@ -119,12 +118,6 @@ func (r *CreateItemReq) Run(ctx context.Context, client *graphql.Client) (*Creat
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isCreateRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create_item mutation: %w", err)

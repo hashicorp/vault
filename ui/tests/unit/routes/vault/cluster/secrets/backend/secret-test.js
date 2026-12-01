@@ -64,7 +64,7 @@ module('Unit | Route | vault/cluster/secrets/backend secret', function (hooks) {
         error,
         'generic-secret'
       ),
-      (actual) => actual === error && actual.httpStatus === 403,
+      (actual) => actual === error && actual.status === 403,
       'a user without update capability receives the read error'
     );
   });

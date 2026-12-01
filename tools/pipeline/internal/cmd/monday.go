@@ -41,8 +41,10 @@ func newMondayCmd() *cobra.Command {
 	mondayCmd.AddCommand(newMondayDeleteItemCmd())
 	mondayCmd.AddCommand(newMondayDuplicateBoardCmd())
 	mondayCmd.AddCommand(newMondayUpdateItemCmd())
+	mondayCmd.AddCommand(newMondayGetBoardCmd())
 	mondayCmd.AddCommand(newMondayGetItemCmd())
 	mondayCmd.AddCommand(newMondayGetItemIDCmd())
+	mondayCmd.AddCommand(newMondayListItemsCmd())
 
 	return mondayCmd
 }

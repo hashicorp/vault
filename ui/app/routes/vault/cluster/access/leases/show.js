@@ -34,7 +34,7 @@ export default class LeasesShowRoute extends Route {
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status !== undefined) {
-        error.httpStatus = status;
+        error.status = status;
       }
       throw error;
     }

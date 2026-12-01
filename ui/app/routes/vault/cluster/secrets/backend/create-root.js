@@ -106,7 +106,7 @@ export default EditBase.extend({
     }
     if (modelType !== 'secret') {
       // An unrecognized item type, such as `keymgmt/<unknown>`, has no form to create.
-      throw { httpStatus: 404, path: backend };
+      throw { status: 404, path: backend };
     }
     return new SecretForm(
       { backend, path: transition.to.queryParams.initialKey, secretData: {} },

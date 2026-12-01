@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -59,7 +58,9 @@ type ArchiveBoardRes struct {
 // Run reads the board and then archives it, or deletes it when HardDelete is
 // set.
 //
-// Transient errors are retried for up to 5 attempts.
+// Transient errors are retried for up to 5 attempts. A repeated archive_board
+// succeeds, but a repeated delete_board returns 403, so a hard delete retried
+// after a lost response can report that error even though the board is gone.
 func (r *ArchiveBoardReq) Run(ctx context.Context, client *graphql.Client) (*ArchiveBoardRes, error) {
 	slog.Default().DebugContext(ctx, "Archiving Monday board",
 		slog.String("board_id", r.BoardID),
@@ -125,7 +126,7 @@ func (r *ArchiveBoardReq) mutate(ctx context.Context, client *graphql.Client) (B
 		"boardId": graphql.ID(r.BoardID),
 	}
 
-	err := retry.Do(
+	err := doWithRetry(ctx, idempotentPolicy, r.retryDelay,
 		func() error {
 			if err := client.Mutate(ctx, mutation, vars); err != nil {
 				slog.Default().DebugContext(ctx, name+" mutation failed",
@@ -135,12 +136,6 @@ func (r *ArchiveBoardReq) mutate(ctx context.Context, client *graphql.Client) (B
 			}
 			return nil
 		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
 	)
 	if err != nil {
 		return "", fmt.Errorf("%s mutation: %w", name, err)

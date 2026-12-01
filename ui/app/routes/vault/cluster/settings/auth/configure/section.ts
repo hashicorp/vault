@@ -107,7 +107,7 @@ export default class ClusterSettingsAuthConfigureRoute extends Route {
         return this.api.auth.radiusReadConfiguration(path);
     }
 
-    throw { httpStatus: 404 };
+    throw { status: 404 };
   }
 
   schemaForType(type: string, section?: string) {
