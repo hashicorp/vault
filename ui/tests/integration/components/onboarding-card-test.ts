@@ -31,17 +31,15 @@ module('Integration | Component | onboarding-card', function (hooks) {
   });
 
   test('it applies small size class when specified', async function (assert) {
-    await render(hbs`<OnboardingCard @size="small">Content</OnboardingCard>`);
+    await render(hbs`<OnboardingCard @size='small'>Content</OnboardingCard>`);
     assert.dom(SELECTORS.card).hasClass('onboarding-card--small', 'Small size class applied');
   });
 
   test('it renders yielded content correctly', async function (assert) {
-    await render(hbs`
-      <OnboardingCard>
-        <h2>Test Heading</h2>
-        <p>Test paragraph</p>
-      </OnboardingCard>
-    `);
+    await render(hbs`<OnboardingCard>
+  <h2>Test Heading</h2>
+  <p>Test paragraph</p>
+</OnboardingCard>`);
     assert.dom(SELECTORS.content).includesText('Test Heading');
     assert.dom(SELECTORS.content).includesText('Test paragraph');
   });
@@ -57,7 +55,7 @@ module('Integration | Component | onboarding-card', function (hooks) {
   });
 
   test('it forwards attributes to the card element', async function (assert) {
-    await render(hbs`<OnboardingCard class="custom-class">Content</OnboardingCard>`);
+    await render(hbs`<OnboardingCard class='custom-class'>Content</OnboardingCard>`);
     assert.dom(SELECTORS.card).hasClass('custom-class', 'Custom attributes are forwarded');
   });
 });

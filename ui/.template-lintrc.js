@@ -9,6 +9,7 @@ module.exports = {
   extends: ['recommended', 'ember-template-lint-plugin-prettier:recommended'],
 
   rules: {
+    'no-inline-styles': ['error', { allowDynamicStyles: false }],
     'no-action': 'off',
     'no-array-prototype-extensions': 'off',
     // from bump to ember-template-lint@6.0.0

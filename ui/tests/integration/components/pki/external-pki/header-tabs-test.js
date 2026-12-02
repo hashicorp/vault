@@ -89,7 +89,7 @@ module('Integration | Component | pki | external-pki | ExternalPki::HeaderTabs',
       hbs`
           <ExternalPki::HeaderTabs @backend={{this.backend}}  @breadcrumbs={{array (hash label="Crumb!")}} >
             <:tabs>
-              <li><a data-test-link-to="Custom tab">Custom tab</a></li>
+              <li><a href="/custom-tab" data-test-link-to="Custom tab">Custom tab</a></li>
             </:tabs>
           </ExternalPki::HeaderTabs>
         `,

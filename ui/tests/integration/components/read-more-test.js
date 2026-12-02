@@ -21,7 +21,7 @@ module('Integration | Component | read-more', function (hooks) {
       'My super long template block text dignissim dictum sem, ut varius ligula lacinia quis.'
     );
     await render(hbs`
-      <div style="width: 150px">
+      <div class="one-fourth-width">
         <ReadMore>
           {{this.description}}
         </ReadMore>
@@ -42,7 +42,7 @@ module('Integration | Component | read-more', function (hooks) {
   test('it does not show show more button if parent is wider than content', async function (assert) {
     this.set('description', 'Hello');
     await render(hbs`
-      <div style="width: 150px">
+      <div class="one-fourth-width">
         <ReadMore>
           {{this.description}}
         </ReadMore>
