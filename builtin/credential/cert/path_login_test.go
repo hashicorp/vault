@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package cert
@@ -6,21 +6,27 @@ package cert
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io/ioutil"
 	"math/big"
 	mathrand "math/rand"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/vault/helper/testhelpers/certhelpers"
 	logicaltest "github.com/hashicorp/vault/helper/testhelpers/logical"
 	"github.com/hashicorp/vault/sdk/helper/certutil"
 	"github.com/hashicorp/vault/sdk/logical"
@@ -464,6 +470,266 @@ func TestCert_RoleResolveOCSP(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestCert_OcspCaCertificatesNotTrustedForLogin verifies that certificates in
+// ocsp_ca_certificates are only used to verify OCSP responses and never act as
+// trust anchors for login. A client issued by a CA that appears only in
+// ocsp_ca_certificates must not authenticate against the role, with or without
+// naming the role.
+func TestCert_OcspCaCertificatesNotTrustedForLogin(t *testing.T) {
+	t.Parallel()
+
+	certTemplate := &x509.Certificate{
+		Subject:      pkix.Name{CommonName: "example.com"},
+		DNSNames:     []string{"example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
+		SerialNumber: big.NewInt(mathrand.Int63()),
+		NotBefore:    time.Now().Add(-30 * time.Second),
+		NotAfter:     time.Now().Add(262980 * time.Hour),
+	}
+
+	tempDir, connState, err := generateTestCertAndConnState(t, certTemplate, nil)
+	t.Cleanup(func() { os.RemoveAll(tempDir) })
+	require.NoError(t, err)
+	ca, err := os.ReadFile(filepath.Join(tempDir, "ca_cert.pem"))
+	require.NoError(t, err)
+
+	ocspTempDir, ocspConnState, err := generateTestCertAndConnState(t, certTemplate, nil)
+	t.Cleanup(func() { os.RemoveAll(ocspTempDir) })
+	require.NoError(t, err)
+	ocspCA, err := os.ReadFile(filepath.Join(ocspTempDir, "ca_cert.pem"))
+	require.NoError(t, err)
+
+	logicaltest.Test(t, logicaltest.TestCase{
+		CredentialBackend: testFactory(t),
+		Steps: []logicaltest.TestStep{
+			testAccStepCertWithExtraParams(t, "web", ca, "foo", allowed{dns: "example.com"}, false,
+				map[string]interface{}{"ocsp_ca_certificates": string(ocspCA)}),
+			testAccStepLoginWithName(t, connState, "web"),
+			testAccStepLoginWithNameInvalid(t, ocspConnState, "web"),
+			testAccStepLoginInvalid(t, ocspConnState),
+		},
+	})
+}
+
+// TestCert_OcspCaCertificatesPinnedLeaf verifies OCSP for a role pinning a
+// non-CA leaf. The leaf's issuer is found by signature in ocsp_ca_certificates,
+// whatever its position and even when the role's certificate bundles an
+// unrelated certificate after the leaf. When no configured certificate issued
+// the leaf, login is denied regardless of ocsp_fail_open, even if an unrelated
+// CA serves a "good" response for the same serial number.
+func TestCert_OcspCaCertificatesPinnedLeaf(t *testing.T) {
+	// Not parallel: writes to the shared OCSP responder source.
+	certTemplate := &x509.Certificate{
+		Subject:      pkix.Name{CommonName: "example.com"},
+		DNSNames:     []string{"example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement,
+		SerialNumber: big.NewInt(mathrand.Int63()),
+		NotBefore:    time.Now().Add(-30 * time.Second),
+		NotAfter:     time.Now().Add(262980 * time.Hour),
+		OCSPServer:   []string{fmt.Sprintf("http://localhost:%d", ocspPort)},
+	}
+
+	tempDir, connState, err := generateTestCertAndConnState(t, certTemplate, nil)
+	t.Cleanup(func() { os.RemoveAll(tempDir) })
+	require.NoError(t, err)
+	leaf, err := os.ReadFile(filepath.Join(tempDir, "cert.pem"))
+	require.NoError(t, err)
+	ca, err := os.ReadFile(filepath.Join(tempDir, "ca_cert.pem"))
+	require.NoError(t, err)
+	caKeyPEM, err := os.ReadFile(filepath.Join(tempDir, "ca_key.pem"))
+	require.NoError(t, err)
+	caKey, err := certutil.ParsePEMBundle(string(caKeyPEM))
+	require.NoError(t, err)
+
+	unrelatedTempDir, _, err := generateTestCertAndConnState(t, certTemplate, nil)
+	t.Cleanup(func() { os.RemoveAll(unrelatedTempDir) })
+	require.NoError(t, err)
+	unrelatedCA, err := os.ReadFile(filepath.Join(unrelatedTempDir, "ca_cert.pem"))
+	require.NoError(t, err)
+	unrelatedKeyPEM, err := os.ReadFile(filepath.Join(unrelatedTempDir, "ca_key.pem"))
+	require.NoError(t, err)
+	unrelatedKey, err := certutil.ParsePEMBundle(string(unrelatedKeyPEM))
+	require.NoError(t, err)
+
+	type responseSigner struct {
+		cert *x509.Certificate
+		key  crypto.Signer
+	}
+	issuerSigner := responseSigner{parsePEM(ca)[0], caKey.PrivateKey}
+	unrelatedSigner := responseSigner{parsePEM(unrelatedCA)[0], unrelatedKey.PrivateKey}
+
+	cases := []struct {
+		name        string
+		certificate string
+		ocspCaCerts string
+		signer      responseSigner
+		certStatus  int
+		failOpen    bool
+		errExpected bool
+	}{
+		{name: "good", certificate: string(leaf), ocspCaCerts: string(unrelatedCA) + string(ca), signer: issuerSigner, certStatus: ocsp.Good},
+		{name: "revoked", certificate: string(leaf), ocspCaCerts: string(unrelatedCA) + string(ca), signer: issuerSigner, certStatus: ocsp.Revoked, errExpected: true},
+		{name: "bundledGood", certificate: string(leaf) + string(unrelatedCA), ocspCaCerts: string(ca), signer: issuerSigner, certStatus: ocsp.Good},
+		{name: "bundledRevoked", certificate: string(leaf) + string(unrelatedCA), ocspCaCerts: string(ca), signer: issuerSigner, certStatus: ocsp.Revoked, errExpected: true},
+		{name: "unrelatedIssuerFailClosed", certificate: string(leaf), ocspCaCerts: string(unrelatedCA), signer: unrelatedSigner, certStatus: ocsp.Good, errExpected: true},
+		{name: "unrelatedIssuerFailOpen", certificate: string(leaf), ocspCaCerts: string(unrelatedCA), signer: unrelatedSigner, certStatus: ocsp.Good, failOpen: true, errExpected: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resp, err := ocsp.CreateResponse(c.signer.cert, c.signer.cert, ocsp.Response{
+				Status:       c.certStatus,
+				SerialNumber: certTemplate.SerialNumber,
+				ThisUpdate:   time.Now(),
+				NextUpdate:   time.Now().Add(time.Hour),
+			}, c.signer.key)
+			require.NoError(t, err)
+			source[certTemplate.SerialNumber.String()] = resp
+
+			steps := []logicaltest.TestStep{
+				testAccStepCertWithExtraParams(t, "web", []byte(c.certificate), "foo", allowed{dns: "example.com"}, false,
+					map[string]interface{}{"ocsp_enabled": true, "ocsp_fail_open": c.failOpen, "ocsp_ca_certificates": c.ocspCaCerts}),
+			}
+			if c.errExpected {
+				steps = append(steps, testAccStepLoginWithNameInvalid(t, connState, "web"), testAccStepLoginInvalid(t, connState))
+			} else {
+				steps = append(steps, testAccStepLoginWithName(t, connState, "web"))
+			}
+
+			logicaltest.Test(t, logicaltest.TestCase{
+				CredentialBackend: testFactory(t),
+				Steps:             steps,
+			})
+		})
+	}
+}
+
+// TestCert_OcspCaCertificatesDelegatedResponder verifies that ocsp_ca_certificates
+// still let a CA role accept OCSP responses signed by a delegated responder: a
+// certificate issued by the role's CA with the OCSP Signing EKU. Without the
+// responder in ocsp_ca_certificates, its responses must be rejected.
+func TestCert_OcspCaCertificatesDelegatedResponder(t *testing.T) {
+	t.Parallel()
+
+	root := certhelpers.NewCert(t, certhelpers.CommonName("root.example.com"), certhelpers.IsCA(true), certhelpers.SelfSign())
+	leaf := certhelpers.NewCert(t, certhelpers.CommonName("example.com"), certhelpers.DNS("example.com"), certhelpers.IP("127.0.0.1"), certhelpers.Parent(root))
+	rootCert, err := x509.ParseCertificate(root.RawCert)
+	require.NoError(t, err)
+
+	responderKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	responderDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(mathrand.Int63()),
+		Subject:      pkix.Name{CommonName: "ocsp-responder.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+	}, rootCert, &responderKey.PublicKey, root.PrivKey.PrivKey)
+	require.NoError(t, err)
+	responderCert, err := x509.ParseCertificate(responderDER)
+	require.NoError(t, err)
+	responderPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: responderDER})
+
+	rootCAs := x509.NewCertPool()
+	rootCAs.AddCert(rootCert)
+	connState, err := testConnStateWithCert(leaf.TLSCert, rootCAs)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name        string
+		certStatus  int
+		ocspCaCerts string
+		errExpected bool
+	}{
+		{name: "good", certStatus: ocsp.Good, ocspCaCerts: string(responderPEM)},
+		{name: "revoked", certStatus: ocsp.Revoked, ocspCaCerts: string(responderPEM), errExpected: true},
+		{name: "goodWithoutResponderConfigured", certStatus: ocsp.Good, errExpected: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			resp, err := ocsp.CreateResponse(rootCert, responderCert, ocsp.Response{
+				Status:       c.certStatus,
+				SerialNumber: leaf.Template.SerialNumber,
+				ThisUpdate:   time.Now(),
+				NextUpdate:   time.Now().Add(time.Hour),
+			}, responderKey)
+			require.NoError(t, err)
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(resp)
+			}))
+			t.Cleanup(ts.Close)
+
+			loginStep := testAccStepLoginWithName(t, connState, "web")
+			if c.errExpected {
+				loginStep = testAccStepLoginWithNameInvalid(t, connState, "web")
+			}
+
+			logicaltest.Test(t, logicaltest.TestCase{
+				CredentialBackend: testFactory(t),
+				Steps: []logicaltest.TestStep{
+					testAccStepCertWithExtraParams(t, "web", root.Pem, "foo", allowed{dns: "example.com"}, false,
+						map[string]interface{}{
+							"ocsp_enabled":          true,
+							"ocsp_servers_override": []string{ts.URL},
+							"ocsp_ca_certificates":  c.ocspCaCerts,
+						}),
+					loginStep,
+				},
+			})
+		})
+	}
+}
+
+// TestCert_OcspCaCertificatesIntermediateNotTrustedForLogin verifies that an
+// intermediate listed only in ocsp_ca_certificates is not a trust anchor. With
+// the role trusting root R and intermediate I only in ocsp_ca_certificates, a
+// client presenting just its leaf (issued by I) is denied, because the chain to
+// R cannot be built. Presenting the leaf together with I still logs in.
+func TestCert_OcspCaCertificatesIntermediateNotTrustedForLogin(t *testing.T) {
+	t.Parallel()
+
+	root := certhelpers.NewCert(t, certhelpers.CommonName("root.example.com"), certhelpers.IsCA(true), certhelpers.SelfSign())
+	intermediate := certhelpers.NewCert(t, certhelpers.CommonName("intermediate.example.com"), certhelpers.IsCA(true), certhelpers.Parent(root))
+	leaf := certhelpers.NewCert(t, certhelpers.CommonName("example.com"), certhelpers.DNS("example.com"), certhelpers.IP("127.0.0.1"), certhelpers.Parent(intermediate))
+
+	rootCert, err := x509.ParseCertificate(root.RawCert)
+	require.NoError(t, err)
+	intermediateCert, err := x509.ParseCertificate(intermediate.RawCert)
+	require.NoError(t, err)
+	// Only used by the test TLS handshake, not by Vault.
+	handshakeCAs := x509.NewCertPool()
+	handshakeCAs.AddCert(rootCert)
+	handshakeCAs.AddCert(intermediateCert)
+
+	leafOnlyConnState, err := testConnStateWithCert(leaf.TLSCert, handshakeCAs)
+	require.NoError(t, err)
+	leafWithIntermediate := tls.Certificate{
+		Certificate: [][]byte{leaf.RawCert, intermediate.RawCert},
+		PrivateKey:  leaf.PrivKey.PrivKey,
+	}
+	chainConnState, err := testConnStateWithCert(leafWithIntermediate, handshakeCAs)
+	require.NoError(t, err)
+
+	logicaltest.Test(t, logicaltest.TestCase{
+		CredentialBackend: testFactory(t),
+		Steps: []logicaltest.TestStep{
+			testAccStepCertWithExtraParams(t, "web", root.Pem, "foo", allowed{dns: "example.com"}, false,
+				map[string]interface{}{"ocsp_ca_certificates": string(intermediate.Pem)}),
+			testAccStepLoginWithNameInvalid(t, leafOnlyConnState, "web"),
+			testAccStepLoginInvalid(t, leafOnlyConnState),
+			testAccStepLoginWithName(t, chainConnState, "web"),
+		},
+	})
 }
 
 // TestCert_MetadataOnFailure verifies that we return the cert metadata
