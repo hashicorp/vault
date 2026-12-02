@@ -486,7 +486,7 @@
       <div class="form-section">
         <SearchSelect
           @id={{@attr.name}}
-          @models={{@attr.options.models}}
+          @options={{@attr.options.selectOptions}}
           @onChange={{this.setAndBroadcast}}
           @inputValue={{get @model this.valuePath}}
           @wildcardLabel={{@attr.options.wildcardLabel}}
@@ -496,7 +496,6 @@
           @helpText={{this.helpTextString}}
           @fallbackComponent={{@attr.options.fallbackComponent}}
           @selectLimit={{@attr.options.selectLimit}}
-          @backend={{@model.backend}}
           @disallowNewItems={{@attr.options.onlyAllowExisting}}
           class={{if this.validationError "dropdown-has-error-border"}}
         />

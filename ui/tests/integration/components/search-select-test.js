@@ -10,43 +10,40 @@ import { typeInSearch, clickTrigger } from 'ember-power-select/test-support/help
 import { click, render, settled } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import sinon from 'sinon';
-import waitForError from 'vault/tests/helpers/wait-for-error';
 import searchSelect from '../../pages/components/search-select';
 import { isWildcardString } from 'vault/helpers/is-wildcard-string';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
-import { getErrorResponse } from 'vault/tests/helpers/api/error-response';
 
 const component = create(searchSelect);
 
-const responses = {
-  acl: { keys: ['1', '2', '3'] },
-  rgp: getErrorResponse({ errors: ['permission denied'] }, 403),
-  entity: {
-    keys: ['7', '8', '9'],
-    key_info: { 7: { name: 'seven' }, 8: { name: 'eight' }, 9: { name: 'nine' } },
-  },
-  transformation: {
-    keys: ['foo', 'foobar', 'barfoo1'],
-    key_info: { foo: { name: 'bar' }, foobar: { name: '' }, barfoo1: { name: 'different' } },
-  },
-  key: getErrorResponse(),
-  alphabet: {
-    keys: ['letter-a-id', 'letter-b-id', 'letter-c-id'],
-    key_info: {
-      'letter-a-id': { alpha_name: 'my-first-letter' },
-      'letter-b-id': {},
-      'letter-c-id': { alpha_name: 'my-letter-again' },
-    },
-  },
-  mfa: {
-    keys: ['model-a-id', 'model-b-id', 'model-c-id'],
-    key_info: {
-      'model-a-id': { name: 'model-a', uuid: 'a123', type: 'a' },
-      'model-b-id': { name: 'model-b', uuid: 'b456', type: 'b' },
-      'model-c-id': { name: 'model-c', uuid: 'c789', type: 'c' },
-    },
-  },
-  role: getErrorResponse({ message: 'internal server error' }, 500),
+// A new set of options is created for every test because SearchSelect adds searchText to each option
+const buildFixtures = () => {
+  const acl = ['1', '2', '3'].map((id) => ({ id, name: id }));
+  const mfa = [
+    { id: 'model-a-id', name: 'model-a', uuid: 'a123', type: 'a' },
+    { id: 'model-b-id', name: 'model-b', uuid: 'b456', type: 'b' },
+    { id: 'model-c-id', name: 'model-c', uuid: 'c789', type: 'c' },
+  ];
+  return {
+    acl,
+    mfa,
+    entity: [
+      { id: '7', name: 'seven' },
+      { id: '8', name: 'eight' },
+      { id: '9', name: 'nine' },
+    ],
+    transformation: [
+      { id: 'foo', name: 'bar' },
+      { id: 'foobar', name: '' },
+      { id: 'barfoo1', name: 'different' },
+    ],
+    alphabet: [
+      { id: 'letter-a-id', alpha_name: 'my-first-letter' },
+      { id: 'letter-b-id' },
+      { id: 'letter-c-id', alpha_name: 'my-letter-again' },
+    ],
+    aclAndMfa: [...acl, ...mfa],
+  };
 };
 
 module('Integration | Component | search select', function (hooks) {
@@ -61,27 +58,16 @@ module('Integration | Component | search select', function (hooks) {
       return !modelExists ? 'The model associated with this id no longer exists' : false;
     };
     this.set('renderTooltip', mockFunctionFromParent);
-
-    this.api = this.owner.lookup('service:api');
-    sinon.stub(this.api.sys, 'policiesListAclPolicies').resolves(responses.acl);
-    sinon.stub(this.api.sys, 'systemListPoliciesRgp').rejects(responses.rgp);
-    sinon.stub(this.api.identity, 'entityListByName').resolves(responses.entity);
-    sinon.stub(this.api.secrets, 'transformListTransformations').resolves(responses.transformation);
-    sinon.stub(this.api.secrets, 'keyManagementListKeys').rejects(responses.key);
-    sinon.stub(this.api.secrets, 'transformListAlphabets').resolves(responses.alphabet);
-    sinon.stub(this.api.sys, 'systemListMfaMethod').resolves(responses.mfa);
-    sinon.stub(this.api.secrets, 'databaseListRoles').rejects(responses.role);
-    sinon.stub(this.api.secrets, 'databaseListStaticRoles').rejects(responses.role);
+    this.fixtures = buildFixtures();
   });
 
   test('it renders', async function (assert) {
-    const models = ['policy/acl'];
-    this.set('models', models);
+    this.set('options', this.fixtures.acl);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
       />
     `);
@@ -93,13 +79,12 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it shows options when trigger is clicked', async function (assert) {
-    const models = ['policy/acl'];
-    this.set('models', models);
+    this.set('options', this.fixtures.acl);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
       />
     `);
@@ -183,13 +168,13 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it filters options and adds option to create new item when text is entered', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
       />
     `);
@@ -212,13 +197,12 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it counts options when wildcard is used and displays the count', async function (assert) {
-    const models = ['transform'];
-    this.set('models', models);
+    this.set('options', this.fixtures.transformation);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @wildcardLabel="role"
       />
@@ -239,13 +223,13 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it behaves correctly if new items not allowed', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @disallowNewItems={{true}}
       />
@@ -261,14 +245,14 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it moves option from drop down to list when clicked', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     await render(hbs`
     <div class='box'>
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
       />
     </div>
@@ -287,14 +271,14 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it pre-populates list with passed in selectedOptions', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     this.set('inputValue', ['8']);
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
       />
@@ -307,14 +291,14 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it adds discarded list items back into select', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     this.set('inputValue', ['8']);
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
       />
@@ -337,13 +321,13 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it adds created item to list items on create and removes without adding back to options on delete', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
       />
     `);
@@ -371,69 +355,44 @@ module('Integration | Component | search select', function (hooks) {
     assert.strictEqual(component.options.length, 3, 'does not add deleted option back to list');
   });
 
-  test('it uses fallback component if endpoint 403s', async function (assert) {
-    const models = ['policy/rgp'];
-    this.set('models', models);
+  test('it uses fallback component if there are no options and new items are disallowed', async function (assert) {
+    this.set('options', []);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
         @label="Policy"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @fallbackComponent="string-list"
+        @disallowNewItems={{true}}
       />
     `);
     assert.ok(component.hasStringList);
   });
 
-  test('it uses pre-populates fallback component with inputValue if endpoint 403s', async function (assert) {
-    const models = ['policy/rgp'];
-    this.set('models', models);
+  test('it pre-populates fallback component with inputValue', async function (assert) {
+    this.set('options', []);
     this.set('inputValue', ['1']);
     await render(hbs`
       <SearchSelect
         @label="Policy"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @fallbackComponent="string-list"
+        @disallowNewItems={{true}}
       />
     `);
     assert.dom('[data-test-string-list-input="0"]').hasValue('1');
   });
 
-  test('it shows no results if endpoint 404s', async function (assert) {
-    const models = ['keymgmt/key'];
-    this.set('models', models);
+  test('it shows add suggestion if there are no options', async function (assert) {
+    this.set('options', []);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
-        @onChange={{this.onChange}}
-        @inputValue={{this.inputValue}}
-        @fallbackComponent="string-list"
-      />
-    `);
-
-    await clickTrigger();
-    await settled();
-    assert.strictEqual(component.options.length, 1, 'prompts for search to add new options');
-    assert.strictEqual(
-      component.options.objectAt(0).text,
-      'Type to search',
-      'text of option shows Type to search'
-    );
-  });
-
-  test('it shows add suggestion if there are no models', async function (assert) {
-    const models = [];
-    this.set('models', models);
-    this.set('onChange', sinon.spy());
-    await render(hbs`
-      <SearchSelect
-        @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @fallbackComponent="string-list"
@@ -455,15 +414,14 @@ module('Integration | Component | search select', function (hooks) {
     );
   });
 
-  test('it shows selected items not in the returned response and if one model 404s', async function (assert) {
-    const models = ['keymgmt/key', 'policy/acl'];
-    this.set('models', models);
+  test('it shows selected items that are not in the passed options', async function (assert) {
+    this.set('options', this.fixtures.acl);
     this.set('inputValue', ['test-1', 'test-2']);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @fallbackComponent="string-list"
@@ -487,13 +445,13 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it shows both name and smaller id for identity endpoints', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
       />
@@ -505,14 +463,13 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders correctly when model keys are not standardized', async function (assert) {
-    const models = ['transform/alphabet'];
-    this.set('models', models);
+    this.set('options', this.fixtures.alphabet);
     this.set('onChange', sinon.spy());
     this.set('disallowNewItems', true);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @shouldRenderName={{true}}
@@ -551,13 +508,12 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it does not show name and smaller id for non-identity endpoints', async function (assert) {
-    const models = ['policy/acl'];
-    this.set('models', models);
+    this.set('options', this.fixtures.acl);
     this.set('onChange', sinon.spy());
     await render(hbs`
     <SearchSelect
     @label="foo"
-    @models={{this.models}}
+    @options={{this.options}}
     @onChange={{this.onChange}}
     @inputValue={{this.inputValue}}
     @fallbackComponent="string-list"
@@ -569,50 +525,15 @@ module('Integration | Component | search select', function (hooks) {
     assert.strictEqual(component.smallOptionIds.length, 0, 'only shows the regular sized id');
   });
 
-  test('it throws an error if endpoint 500s', async function (assert) {
-    const models = ['database/role'];
-    this.set('models', models);
-    this.set('onChange', sinon.spy());
-    const promise = waitForError();
-    await render(hbs`
-      <SearchSelect
-        @label="foo"
-        @models={{this.models}}
-        @onChange={{this.onChange}}
-        @inputValue={{this.inputValue}}
-      />
-    `);
-    const err = await promise;
-    assert.ok(err.message.includes('internal server error'), 'it throws an internal server error');
-  });
-
-  test('it queries multiple models', async function (assert) {
-    const models = ['identity/entity', 'policy/acl'];
-    this.set('models', models);
-    this.set('onChange', sinon.spy());
-
-    await render(hbs`
-      <SearchSelect
-        @label="foo"
-        @models={{this.models}}
-        @onChange={{this.onChange}}
-      />
-    `);
-    await clickTrigger();
-    assert.strictEqual(component.options.length, 6, 'shows options from both models');
-    assert.strictEqual(component.options.objectAt(0).text, 'seven 7', 'first dropdown item renders');
-    assert.strictEqual(component.options.objectAt(5).text, '3 3', 'last dropdown item renders');
-  });
-
   test('it returns array with objects instead of strings if passObject=true', async function (assert) {
-    const models = ['identity/entity'];
-    this.set('models', models);
+    this.set('options', this.fixtures.entity);
     this.set('onChange', sinon.spy());
     this.set('passObject', true);
     await render(hbs`
       <SearchSelect
+        @shouldRenderName={{true}}
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @passObject={{this.passObject}}
       />
@@ -643,15 +564,14 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test(`it returns custom object if passObject=true and multiple objectKeys with objectKeys[0]='id'`, async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('objectKeys', ['id', 'uuid']);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @passObject={{true}}
         @objectKeys={{this.objectKeys}}
@@ -696,16 +616,15 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it returns custom object and renders name if passObject=true and multiple objectKeys', async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
     const objectKeys = ['uuid', 'name'];
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @passObject={{true}}
         @objectKeys={{this.objectKeys}}
@@ -737,16 +656,15 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders ids if model does not have the passed objectKeys as an attribute', async function (assert) {
-    const models = ['policy/acl'];
     const spy = sinon.spy();
     const objectKeys = ['uuid'];
-    this.set('models', models);
+    this.set('options', this.fixtures.acl);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @objectKeys={{this.objectKeys}}
       />
@@ -765,16 +683,15 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders when passObject=true and model does not have the passed objectKeys as an attr', async function (assert) {
-    const models = ['policy/acl'];
     const spy = sinon.spy();
     const objectKeys = ['uuid'];
-    this.set('models', models);
+    this.set('options', this.fixtures.acl);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @passObject={{true}}
         @objectKeys={{this.objectKeys}}
@@ -801,17 +718,16 @@ module('Integration | Component | search select', function (hooks) {
     );
   });
 
-  test('it renders when passed multiple models, passObject=true and one model does not have the attr in objectKeys', async function (assert) {
-    const models = ['policy/acl', 'mfa-method'];
+  test('it renders when passed a mix of options, passObject=true and one model does not have the attr in objectKeys', async function (assert) {
     const spy = sinon.spy();
     const objectKeys = ['uuid'];
-    this.set('models', models);
+    this.set('options', this.fixtures.aclAndMfa);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @passObject={{true}}
         @objectKeys={{this.objectKeys}}
@@ -851,17 +767,16 @@ module('Integration | Component | search select', function (hooks) {
     );
   });
 
-  test('it renders when passed multiple models, passedObject=false and one model does not have the attr in objectKeys', async function (assert) {
-    const models = ['policy/acl', 'mfa-method'];
+  test('it renders when passed a mix of options, passedObject=false and one model does not have the attr in objectKeys', async function (assert) {
     const spy = sinon.spy();
     const objectKeys = ['uuid'];
-    this.set('models', models);
+    this.set('options', this.fixtures.aclAndMfa);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @objectKeys={{this.objectKeys}}
       />
@@ -885,18 +800,17 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders a tooltip beside selection if does not match a record returned from query when passObject=false, passed objectKeys', async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
     const objectKeys = ['uuid'];
     const inputValue = ['a123', 'non-existent-model'];
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     this.set('inputValue', inputValue);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @objectKeys={{this.objectKeys}}
         @inputValue={{this.inputValue}}
@@ -916,18 +830,17 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders a tooltip beside selection if does not match a record returned from query when passObject=true, passed objectKeys', async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
     const objectKeys = ['uuid'];
     const inputValue = ['a123', 'non-existent-model'];
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('objectKeys', objectKeys);
     this.set('inputValue', inputValue);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @objectKeys={{this.objectKeys}}
         @inputValue={{this.inputValue}}
@@ -949,16 +862,15 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders a tooltip beside selection if does not match a record returned from query when passObject=true and idKey=id', async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
     const inputValue = ['model-a-id', 'non-existent-model'];
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('inputValue', inputValue);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @passObject={{true}}
@@ -979,16 +891,15 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it renders a tooltip beside selection if does not match a record returned from query when passObject=false and idKey=id', async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
     const inputValue = ['model-a-id', 'non-existent-model', 'wildcard*'];
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('inputValue', inputValue);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @passObject={{false}}
@@ -1011,16 +922,15 @@ module('Integration | Component | search select', function (hooks) {
   });
 
   test('it does not render a tooltip beside selection if not passed @renderTooltip', async function (assert) {
-    const models = ['mfa-method'];
     const spy = sinon.spy();
     const inputValue = ['model-a-id', 'non-existent-model', 'wildcard*'];
-    this.set('models', models);
+    this.set('options', this.fixtures.mfa);
     this.set('onChange', spy);
     this.set('inputValue', inputValue);
     await render(hbs`
       <SearchSelect
         @label="foo"
-        @models={{this.models}}
+        @options={{this.options}}
         @onChange={{this.onChange}}
         @inputValue={{this.inputValue}}
         @passObject={{false}}
