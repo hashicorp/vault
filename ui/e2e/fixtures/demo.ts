@@ -68,14 +68,31 @@ export const HIGHLIGHT_ID = '__demo_highlight';
  * Briefly outlines a whole component so viewers can find a change that isn't text, such as a new
  * field, toggle, or panel. No-op when not recording.
  *
+ * When `target` matches several elements, one outline surrounds all of them. Use it for a change made
+ * of separate pieces with no tight wrapper, such as a number field and its unit dropdown.
+ *
  * It is drawn as part of the demo overlay, in the synthetic cursor's blue with a dashed border, so it
  * can't be mistaken for app styling such as a focus ring or an error state.
  */
 export const highlightElement = async (page: Page, target: Locator, ms = 1_800) => {
   if (!isVideoEnabled) return;
-  await target.scrollIntoViewIfNeeded();
-  const box = await target.boundingBox();
-  if (!box) throw new Error('The element to highlight is not visible');
+  // locator.all() doesn't wait, so wait for the first match as the old single-element call did.
+  await target.first().waitFor({ state: 'visible' });
+  const parts = await target.all();
+  const [first] = parts;
+  if (!first) throw new Error('The element to highlight is not visible');
+  await first.scrollIntoViewIfNeeded();
+  const boxes = await Promise.all(parts.map((part) => part.boundingBox()));
+  if (boxes.some((b) => !b)) throw new Error('The element to highlight is not visible');
+  const visible = boxes as NonNullable<(typeof boxes)[number]>[];
+  const left = Math.min(...visible.map((b) => b.x));
+  const top = Math.min(...visible.map((b) => b.y));
+  const box = {
+    x: left,
+    y: top,
+    width: Math.max(...visible.map((b) => b.x + b.width)) - left,
+    height: Math.max(...visible.map((b) => b.y + b.height)) - top,
+  };
 
   await page.evaluate(
     ({ box, ms, id }) => {

@@ -5,7 +5,10 @@
 
 package vault
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ListBillingLimits is a no-op on OSS
 func (c *Core) ListBillingLimits(ctx context.Context) (map[string]float64, error) {
@@ -31,3 +34,11 @@ func (c *Core) DeleteBillingLimit(ctx context.Context, metric string) error {
 func evaluateConsumptionLimits(totals map[string]float64, limits map[string]float64) []consumptionLimitState {
 	return nil
 }
+
+// emitConsumptionLimitGauges is a no-op on OSS
+func (c *Core) emitConsumptionLimitGauges(ctx context.Context, now time.Time, emitted map[string]struct{}) error {
+	return nil
+}
+
+// zeroConsumptionLimitGauges is a no-op on OSS
+func (c *Core) zeroConsumptionLimitGauges(emitted map[string]struct{}) {}
