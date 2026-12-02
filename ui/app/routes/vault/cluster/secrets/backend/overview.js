@@ -34,15 +34,19 @@ export default Route.extend({
     }
   },
 
-  // this grabs both dynamic and static roles for current db backend, only used to populate # of roles
-  async fetchAllRoles(queryOptions) {
+  // lists both static and dynamic roles for the current db backend, used for the # of roles and the credentials card
+  listRoles(backend) {
+    return Promise.allSettled([
+      this.api.secrets.databaseListStaticRoles(backend, SecretsApiDatabaseListStaticRolesListEnum.TRUE),
+      this.api.secrets.databaseListRoles(backend, SecretsApiDatabaseListRolesListEnum.TRUE),
+    ]);
+  },
+
+  // only used to populate # of roles
+  async fetchAllRoles(responses) {
     try {
       const roles = [];
-      const { backend } = queryOptions;
-      const [staticResp, dynamicResp] = await Promise.allSettled([
-        this.api.secrets.databaseListStaticRoles(backend, SecretsApiDatabaseListStaticRolesListEnum.TRUE),
-        this.api.secrets.databaseListRoles(backend, SecretsApiDatabaseListRolesListEnum.TRUE),
-      ]);
+      const [staticResp, dynamicResp] = responses;
 
       if (staticResp.status === 'rejected' && dynamicResp.status === 'rejected') {
         const { response: staticError, status: staticStatus } = await this.api.parseError(staticResp.reason);
@@ -70,6 +74,22 @@ export default Route.extend({
     }
   },
 
+  // Options for the "Get credentials" dropdown, static and dynamic roles listed together.
+  // Resolves to null when the roles cannot be listed, so the card falls back to manual entry.
+  // A 404 means there are no roles yet and resolves to an empty list.
+  async getRoleOptions(responses) {
+    const [staticResp, dynamicResp] = responses;
+    if (staticResp.status === 'rejected' && dynamicResp.status === 'rejected') {
+      const { status } = await this.api.parseError(dynamicResp.reason);
+      return status === 404 ? [] : null;
+    }
+    const keys = [
+      ...(staticResp.status === 'fulfilled' ? staticResp.value.keys ?? [] : []),
+      ...(dynamicResp.status === 'fulfilled' ? dynamicResp.value.keys ?? [] : []),
+    ];
+    return keys.map((key) => ({ id: key, name: key }));
+  },
+
   async fetchCapabilitiesRole(queryOptions) {
     const paths = [this.capabilities.pathFor('databaseRoles', { backend: queryOptions.backend })];
     const capabilities = paths ? await this.capabilities.fetch(paths) : {};
@@ -93,7 +113,9 @@ export default Route.extend({
     const queryOptions = { backend, id: '' };
 
     const connection = await this.fetchConnection(queryOptions);
-    const role = await this.fetchAllRoles(queryOptions);
+    const roleResponses = await this.listRoles(backend);
+    const role = await this.fetchAllRoles(roleResponses);
+    const roleOptions = await this.getRoleOptions(roleResponses);
     const roleCapabilities = await this.fetchCapabilitiesRole(queryOptions);
     const staticRoleCapabilities = await this.fetchCapabilitiesStaticRole(queryOptions);
     const connectionCapabilities = await this.fetchCapabilitiesConnection(queryOptions);
@@ -102,6 +124,7 @@ export default Route.extend({
       backend,
       connections: connection,
       roles: role,
+      roleOptions,
       engineType: 'database',
       id: backend,
       roleCapabilities,

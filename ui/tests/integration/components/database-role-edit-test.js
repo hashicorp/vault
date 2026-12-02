@@ -8,7 +8,7 @@ import { setupRenderingTest } from 'vault/tests/helpers';
 import { render } from '@ember/test-helpers';
 import { hbs } from 'ember-cli-htmlbars';
 import { setupMirage } from 'ember-cli-mirage/test-support';
-import { click, fillIn } from '@ember/test-helpers';
+import { click, fillIn, settled } from '@ember/test-helpers';
 import sinon from 'sinon';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
 import DatabaseRoleForm, { ROLE_DEFAULTS, normalizeDatabaseRole } from 'vault/forms/database/role';
@@ -63,6 +63,66 @@ module('Integration | Component | database-role-edit', function (hooks) {
     await click(GENERAL.submitButton);
 
     assert.dom('[data-test-inline-error-message]').exists('Inline form errors exist');
+  });
+
+  module('connections', function (hooks) {
+    hooks.beforeEach(function () {
+      this.listConnections = sinon.stub(this.owner.lookup('service:api').secrets, 'databaseListConnections');
+      this.form = this.createForm({ backend: 'database' });
+      this.renderCreate = () =>
+        render(hbs`<DatabaseRoleEdit @model={{this.form}} @root={{this.root}} @mode="create"/>`);
+    });
+
+    test('it offers the existing connections for a new role', async function (assert) {
+      this.listConnections.resolves({ keys: ['conn-a', 'conn-b'] });
+
+      await this.renderCreate();
+      await click(GENERAL.searchSelect.trigger('database'));
+
+      assert.true(this.listConnections.calledOnceWithExactly('database', 'true'), 'connections are listed');
+      assert.dom(GENERAL.searchSelect.options).exists({ count: 2 }, 'every connection is offered');
+      assert.dom(GENERAL.searchSelect.option(0)).hasText('conn-a');
+      assert.dom('[data-test-string-list-input="0"]').doesNotExist('the manual input is not shown');
+    });
+
+    test('it allows entering the connection when connections cannot be listed', async function (assert) {
+      this.listConnections.rejects(getErrorResponse({ errors: ['permission denied'] }, 403));
+
+      await this.renderCreate();
+
+      assert.dom('[data-test-string-list-input="0"]').exists('the connection can be entered manually');
+    });
+
+    test('it allows entering the connection when listing fails after the form rendered', async function (assert) {
+      let rejectList;
+      this.listConnections.returns(new Promise((_, reject) => (rejectList = reject)));
+
+      await this.renderCreate();
+      assert.dom('[data-test-string-list-input="0"]').doesNotExist('the select is shown while loading');
+
+      rejectList(getErrorResponse({ errors: ['permission denied'] }, 403));
+      await settled();
+
+      assert.dom('[data-test-string-list-input="0"]').exists('the connection can be entered manually');
+    });
+
+    test('it does not offer manual entry when there are no connections', async function (assert) {
+      this.listConnections.rejects(getErrorResponse({}, 404));
+
+      await this.renderCreate();
+      await click(GENERAL.searchSelect.trigger('database'));
+
+      assert.dom(GENERAL.searchSelect.options).exists({ count: 1 }, 'only the search prompt is shown');
+      assert.dom('[data-test-string-list-input="0"]').doesNotExist('the manual input is not shown');
+    });
+
+    test('it does not list connections when editing a role', async function (assert) {
+      this.form = this.editForm(this.staticRole);
+
+      await render(hbs`<DatabaseRoleEdit @model={{this.form}} @root={{this.root}} @mode="edit"/>`);
+
+      assert.true(this.listConnections.notCalled, 'connections are only needed to create a role');
+    });
   });
 
   test('it should let user edit a static role and only sends the changed attributes with the username', async function (assert) {

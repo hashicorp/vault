@@ -14,15 +14,13 @@
  * <GetCredentialsCard
  * @title="Get Credentials"
  * @searchLabel="Role to use"
- * @models={{array 'database/roles'}}
- * @backend={{model.backend}}
+ * @options={{model.roleOptions}}
  * />
  * ```
  * @param {string} title - The title displays the card title
  * @param {string} searchLabel - The text above the searchSelect component
- * @param {array} models - An array of model types to fetch from the API. Passed through to SearchSelect component
+ * @param {array|null} options - Array of { id, name } roles to choose from. Pass null if the roles could not be listed, which renders a text input to enter the role manually
  * @param {string} [placeholder] - Input placeholder text (default for SearchSelect is 'Search', none for InputSearch)
- * @param {string} backend - Passed to SearchSelect query method to fetch dropdown options
  */
 
 import Component from '@glimmer/component';
@@ -33,6 +31,12 @@ import { tracked } from '@glimmer/tracking';
 export default class GetCredentialsCard extends Component {
   @service router;
   @tracked role = '';
+
+  // SearchSelect falls back to the text input only when it has no options and new items are disallowed.
+  // An empty list still allows entering a role name in the dropdown.
+  get cannotListOptions() {
+    return this.args.options === null;
+  }
 
   @action
   transitionToCredential(evt) {
