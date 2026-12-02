@@ -157,7 +157,7 @@ module('Integration | Component | InfoTableItemArray', function (hooks) {
     ];
     this.set('value', value);
     await render(hbs`
-      <div style="width: 200px">
+      <div class="one-fourth-width">
         <InfoTableItemArray
           @label="Entities"
           @displayArray={{this.value}}

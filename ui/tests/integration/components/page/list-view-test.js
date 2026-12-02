@@ -182,7 +182,7 @@ module('Integration | Component | page/list-view', function (hooks) {
         @page={{this.page}}
       >
         <:toolbarActions>
-          <input placeholder="Filter entities" data-test-filter-input />
+          <input aria-label="Filter entities" placeholder="Filter entities" data-test-filter-input />
         </:toolbarActions>
       </Page::ListView>
     `);

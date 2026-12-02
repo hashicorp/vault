@@ -7,7 +7,6 @@ import Component from '@glimmer/component';
 import { action } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
 import { TreeChart, TreeChartOptions } from '@carbon/charts';
-import '@carbon/charts/styles.css';
 
 // Carbon itself does not define the shape of this data anywhere beyond providing a few dataset examples
 interface TreeChartData {

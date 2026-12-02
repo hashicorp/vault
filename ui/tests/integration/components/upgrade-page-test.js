@@ -13,9 +13,7 @@ module('Integration | Component | upgrade page', function (hooks) {
   setupRenderingTest(hooks);
 
   test('it renders with defaults', async function (assert) {
-    await render(hbs`
-      {{upgrade-page}}
-          `);
+    await render(hbs`<UpgradePage />`);
 
     assert.dom(GENERAL.hdsPageHeaderTitle).hasText('Vault Enterprise', 'renders default page title');
     assert
@@ -31,9 +29,7 @@ module('Integration | Component | upgrade page', function (hooks) {
   });
 
   test('it renders with custom attributes', async function (assert) {
-    await render(hbs`
-      {{upgrade-page title="Test Feature Title" minimumEdition="Vault Enterprise Premium"}}
-          `);
+    await render(hbs`<UpgradePage @title="Test Feature Title" @minimumEdition="Vault Enterprise Premium" />`);
 
     assert.dom(GENERAL.hdsPageHeaderTitle).hasText('Test Feature Title', 'renders custom page title');
     assert

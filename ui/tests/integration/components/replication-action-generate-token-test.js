@@ -19,9 +19,7 @@ module('Integration | Component | replication-action-generate-token', function (
   });
 
   test('it renders with the expected elements', async function (assert) {
-    await render(hbs`
-            {{replication-action-generate-token}}
-    `);
+    await render(hbs`<ReplicationActionGenerateToken />`);
     assert.dom('h4.title').hasText('Generate operation token', 'renders default title');
     assert.dom(GENERAL.button('Generate token')).exists('renders default CTA');
   });
