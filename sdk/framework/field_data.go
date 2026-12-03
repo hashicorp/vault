@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: MPL-2.0
 
 package framework
@@ -336,6 +336,9 @@ func (d *FieldData) getPrimitive(k string, schema *FieldSchema) (interface{}, bo
 		return res, true, nil
 
 	case TypeKVPairs:
+		// Errors below must never include the input, since it may be sensitive and
+		// these errors can reach audit fields that are not HMACed.
+
 		// First try to parse this as a map
 		var mapResult map[string]string
 		if err := mapstructure.WeakDecode(raw, &mapResult); err == nil {
@@ -345,20 +348,22 @@ func (d *FieldData) getPrimitive(k string, schema *FieldSchema) (interface{}, bo
 		// If map parse fails, parse as a string list of = delimited pairs
 		var listResult []string
 		if err := mapstructure.WeakDecode(raw, &listResult); err != nil {
-			return nil, false, err
+			return nil, false, errors.New("expected a map or a list of key=value pairs")
 		}
 
 		result := make(map[string]string, len(listResult))
-		for _, keyPair := range listResult {
+		for i, keyPair := range listResult {
 			keyPairSlice := strings.SplitN(keyPair, "=", 2)
 			if len(keyPairSlice) != 2 || keyPairSlice[0] == "" {
-				return nil, false, fmt.Errorf("invalid key pair %q", keyPair)
+				return nil, false, fmt.Errorf("invalid key pair at index %d: expected key=value with a non-empty key", i)
 			}
 			result[keyPairSlice[0]] = keyPairSlice[1]
 		}
 		return result, true, nil
 
 	case TypeHeader:
+		// Errors below must never include the input, since it may be sensitive and
+		// these errors can reach audit fields that are not HMACed.
 		/*
 
 			There are multiple ways a header could be provided:
@@ -403,11 +408,11 @@ func (d *FieldData) getPrimitive(k string, schema *FieldSchema) (interface{}, bo
 						default:
 							// All header values should already be strings when they're being sent in.
 							// Even numbers and booleans will be treated as strings.
-							return nil, fmt.Errorf("received non-string value for header key:%s, val:%s", headerKey, headerValGroup)
+							return nil, errors.New("header list values must be strings")
 						}
 					}
 				default:
-					return nil, fmt.Errorf("unrecognized type for %s", headerValGroup)
+					return nil, errors.New("header values must be strings or lists of strings")
 				}
 			}
 			return header, nil
@@ -433,7 +438,7 @@ func (d *FieldData) getPrimitive(k string, schema *FieldSchema) (interface{}, bo
 				headerBytes = []byte(headerStr)
 			}
 			if err := jsonutil.DecodeJSON(headerBytes, &resultMap); err != nil {
-				return nil, false, err
+				return nil, false, errors.New("header string is not a valid JSON object")
 			}
 			result, err = toHeader(resultMap)
 			if err != nil {
@@ -445,20 +450,20 @@ func (d *FieldData) getPrimitive(k string, schema *FieldSchema) (interface{}, bo
 		// 3. Are we getting an array of fields like "content-type:encoding/json" from the CLI?
 		var keyPairs []interface{}
 		if err := mapstructure.WeakDecode(raw, &keyPairs); err == nil {
-			for _, keyPairIfc := range keyPairs {
+			for i, keyPairIfc := range keyPairs {
 				keyPair, ok := keyPairIfc.(string)
 				if !ok {
-					return nil, false, fmt.Errorf("invalid key pair %q", keyPair)
+					return nil, false, fmt.Errorf("invalid key pair at index %d: expected a string", i)
 				}
 				keyPairSlice := strings.SplitN(keyPair, ":", 2)
 				if len(keyPairSlice) != 2 || keyPairSlice[0] == "" {
-					return nil, false, fmt.Errorf("invalid key pair %q", keyPair)
+					return nil, false, fmt.Errorf("invalid key pair at index %d: expected key:value with a non-empty key", i)
 				}
 				result.Add(keyPairSlice[0], keyPairSlice[1])
 			}
 			return result, true, nil
 		}
-		return nil, false, fmt.Errorf("%s not provided an expected format", raw)
+		return nil, false, errors.New("header not provided in an expected format")
 
 	default:
 		panic(fmt.Sprintf("Unknown type: %s", schema.Type))
