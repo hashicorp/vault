@@ -773,3 +773,78 @@ func TestCert_MetadataOnFailure(t *testing.T) {
 		},
 	})
 }
+
+// TestCert_OCSPIntermediateDirectSigning verifies that when an OCSP response
+// is directly signed by an intermediate CA (and embeds the intermediate CA's
+// certificate in the response), client authentication succeeds over OCSP.
+func TestCert_OCSPIntermediateDirectSigning(t *testing.T) {
+	t.Parallel()
+
+	root := certhelpers.NewCert(t, certhelpers.CommonName("root.example.com"), certhelpers.IsCA(true), certhelpers.SelfSign())
+	intermediate := certhelpers.NewCert(t, certhelpers.CommonName("intermediate.example.com"), certhelpers.IsCA(true), certhelpers.Parent(root))
+	leaf := certhelpers.NewCert(t, certhelpers.CommonName("example.com"), certhelpers.DNS("example.com"), certhelpers.IP("127.0.0.1"), certhelpers.Parent(intermediate))
+
+	rootCert, err := x509.ParseCertificate(root.RawCert)
+	require.NoError(t, err)
+	intermediateCert, err := x509.ParseCertificate(intermediate.RawCert)
+	require.NoError(t, err)
+
+	handshakeCAs := x509.NewCertPool()
+	handshakeCAs.AddCert(rootCert)
+	handshakeCAs.AddCert(intermediateCert)
+
+	leafWithIntermediate := tls.Certificate{
+		Certificate: [][]byte{leaf.RawCert, intermediate.RawCert},
+		PrivateKey:  leaf.PrivKey.PrivKey,
+	}
+	connState, err := testConnStateWithCert(leafWithIntermediate, handshakeCAs)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name        string
+		certStatus  int
+		errExpected bool
+	}{
+		{name: "good", certStatus: ocsp.Good, errExpected: false},
+		{name: "revoked", certStatus: ocsp.Revoked, errExpected: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Intermediate CA signs the response directly and embeds its certificate
+			resp, err := ocsp.CreateResponse(intermediateCert, intermediateCert, ocsp.Response{
+				Certificate:  intermediateCert,
+				Status:       c.certStatus,
+				SerialNumber: leaf.Template.SerialNumber,
+				ThisUpdate:   time.Now().Add(-time.Hour),
+				NextUpdate:   time.Now().Add(time.Hour),
+			}, intermediate.PrivKey.PrivKey)
+			require.NoError(t, err)
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(resp)
+			}))
+			t.Cleanup(ts.Close)
+
+			loginStep := testAccStepLoginWithName(t, connState, "web")
+			if c.errExpected {
+				loginStep = testAccStepLoginWithNameInvalid(t, connState, "web")
+			}
+
+			logicaltest.Test(t, logicaltest.TestCase{
+				CredentialBackend: testFactory(t),
+				Steps: []logicaltest.TestStep{
+					testAccStepCertWithExtraParams(t, "web", root.Pem, "foo", allowed{dns: "example.com"}, false,
+						map[string]interface{}{
+							"ocsp_enabled":          true,
+							"ocsp_fail_open":        false,
+							"ocsp_servers_override": []string{ts.URL},
+						}),
+					loginStep,
+				},
+			})
+		})
+	}
+}
