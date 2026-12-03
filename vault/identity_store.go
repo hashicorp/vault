@@ -126,6 +126,7 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 	if err := iStore.initializeEntityMetadataDB(); err != nil {
 		return nil, fmt.Errorf("failed to initialize entity metadata database: %w", err)
 	}
+	iStore.checkEntityMetadataTracking()
 
 	entitiesPackerLogger := iStore.logger.Named("storagepacker").Named("entities")
 	core.AddLogger(entitiesPackerLogger)
