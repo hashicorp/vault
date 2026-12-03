@@ -37,6 +37,8 @@ func (i *IdentityStore) initializeEntityMetadataDB() error {
 	return nil
 }
 
+func (i *IdentityStore) checkEntityMetadataTracking() {}
+
 func (i *IdentityStore) recordEntityActivity(_, _ string, _, _ time.Time) {
 }
 
