@@ -3524,6 +3524,116 @@ func TestCore_ServiceRegistration(t *testing.T) {
 	}
 }
 
+// recordingServiceRegistration records every active state notification. It is
+// safe for concurrent use, since notifications come from the HA goroutine.
+type recordingServiceRegistration struct {
+	mu     sync.Mutex
+	active []bool
+}
+
+func (r *recordingServiceRegistration) Run(<-chan struct{}, *sync.WaitGroup, string) error {
+	return nil
+}
+
+func (r *recordingServiceRegistration) NotifyActiveStateChange(isActive bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.active = append(r.active, isActive)
+	return nil
+}
+
+func (r *recordingServiceRegistration) NotifySealedStateChange(bool) error { return nil }
+
+func (r *recordingServiceRegistration) NotifyPerformanceStandbyStateChange(bool) error { return nil }
+
+func (r *recordingServiceRegistration) NotifyInitializedStateChange(bool) error { return nil }
+
+func (r *recordingServiceRegistration) NotifyConfigurationReload(*map[string]string) error {
+	return nil
+}
+
+func (r *recordingServiceRegistration) activeStates() []bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]bool(nil), r.active...)
+}
+
+// TestCore_ServiceRegistration_PostUnsealFailure verifies that a node which
+// acquires the HA lock but fails post-unseal setup advertises itself as a
+// standby again, instead of staying registered as active.
+func TestCore_ServiceRegistration_PostUnsealFailure(t *testing.T) {
+	sr := &recordingServiceRegistration{}
+
+	var failAudit atomic.Bool
+	failableFactory := func(config *audit.BackendConfig, _ audit.HeaderFormatter) (audit.Backend, error) {
+		if failAudit.Load() {
+			return nil, errors.New("audit device unavailable")
+		}
+		return audit.NoopAuditFactory(nil)(config, nil)
+	}
+
+	logger := logging.NewVaultLogger(log.Trace)
+	inm, err := inmem.NewInmemHA(nil, logger)
+	require.NoError(t, err)
+	inmha, err := inmem.NewInmemHA(nil, logger)
+	require.NoError(t, err)
+
+	core, err := NewCore(&CoreConfig{
+		ServiceRegistration: sr,
+		Physical:            inm,
+		HAPhysical:          inmha.(physical.HABackend),
+		RedirectAddr:        "http://127.0.0.1:8200",
+		DisableMlock:        true,
+		Logger:              logger,
+		AuditBackends: map[string]audit.Factory{
+			"noop": failableFactory,
+		},
+	})
+	require.NoError(t, err)
+	defer core.Shutdown()
+
+	keys, root := TestCoreInit(t, core)
+	for _, key := range keys {
+		_, err := TestCoreUnseal(core, TestKeyCopy(key))
+		require.NoError(t, err)
+	}
+	TestWaitActive(t, core)
+
+	// Configure an audit device, then make it fail to start so that the next
+	// post-unseal setup fails after the node has acquired the HA lock.
+	me := &MountEntry{
+		Table: auditTableType,
+		Path:  "failable/",
+		Type:  "noop",
+	}
+	require.NoError(t, core.enableAudit(namespace.RootContext(context.Background()), me, true))
+
+	require.NoError(t, core.Seal(root))
+	failAudit.Store(true)
+
+	for _, key := range keys {
+		_, err := TestCoreUnseal(core, TestKeyCopy(key))
+		require.NoError(t, err)
+	}
+
+	// Active on first unseal, standby on seal, active on acquiring the lock
+	// again, then standby once post-unseal setup fails.
+	expected := []bool{true, false, true, false}
+	assert.Eventually(t, func() bool {
+		return reflect.DeepEqual(sr.activeStates(), expected)
+	}, 10*time.Second, 50*time.Millisecond)
+	require.Equal(t, expected, sr.activeStates(), "active state notifications")
+
+	standby, err := core.Standby()
+	require.NoError(t, err)
+	require.True(t, standby)
+
+	core.stateLock.RLock()
+	heldLock := core.heldHALock
+	core.stateLock.RUnlock()
+	require.Nil(t, heldLock)
+}
+
 func TestDetectedDeadlock(t *testing.T) {
 	testCore, _, _ := TestCoreUnsealedWithConfig(t, &CoreConfig{DetectDeadlocks: "statelock"})
 	InduceDeadlock(t, testCore, 1)
