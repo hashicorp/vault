@@ -119,41 +119,6 @@ func TestDoWithRetry(t *testing.T) {
 	}
 }
 
-// TestDoWithRetry_UsesGivenPolicy verifies that doWithRetry consults the
-// policy passed in rather than a fixed one: the same 5xx is retried under
-// idempotentPolicy but sent once under createPolicy.
-func TestDoWithRetry_UsesGivenPolicy(t *testing.T) {
-	t.Parallel()
-
-	for name, tc := range map[string]struct {
-		policy    retryPolicy
-		wantCalls int
-	}{
-		"idempotentPolicy retries 503": {policy: idempotentPolicy, wantCalls: maxAttempts},
-		"createPolicy does not":        {policy: createPolicy, wantCalls: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			var calls int
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls++
-				w.WriteHeader(http.StatusServiceUnavailable)
-			}))
-			t.Cleanup(srv.Close)
-			c := graphql.NewClient(srv.URL, srv.Client())
-
-			err := doWithRetry(context.Background(), tc.policy, time.Millisecond, func() error {
-				var q struct{ Dummy string }
-				return c.Query(context.Background(), &q, nil)
-			})
-
-			require.Error(t, err)
-			require.Equal(t, tc.wantCalls, calls)
-		})
-	}
-}
-
 // TestDoWithRetry_ContextCancel verifies that cancelling the context stops
 // retrying immediately instead of waiting out the retry delay.
 func TestDoWithRetry_ContextCancel(t *testing.T) {

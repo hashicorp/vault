@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"time"
 
 	graphql "github.com/hasura/go-graphql-client"
 )
@@ -45,7 +43,7 @@ type item struct {
 // getItem reads a single item by id. items(ids:) is not scoped to a board, so
 // callers must compare item.BoardID with the board they expect.
 // Transient errors are retried the same way as the mutations.
-func getItem(ctx context.Context, client *graphql.Client, itemID string, retryDelay time.Duration) (*item, error) {
+func getItem(ctx context.Context, client *Client, itemID string) (*item, error) {
 	var query struct {
 		Items []struct {
 			ID        string `graphql:"id"`
@@ -81,18 +79,7 @@ func getItem(ctx context.Context, client *graphql.Client, itemID string, retryDe
 		"itemId": graphql.ID(itemID),
 	}
 
-	err := doWithRetry(ctx, idempotentPolicy, retryDelay,
-		func() error {
-			if err := client.Query(ctx, &query, vars); err != nil {
-				slog.Default().DebugContext(ctx, "items query failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			return nil
-		},
-	)
-	if err != nil {
+	if err := client.Query(ctx, idempotentPolicy, &query, vars); err != nil {
 		return nil, fmt.Errorf("items query: %w", err)
 	}
 

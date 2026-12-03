@@ -338,12 +338,14 @@ jobs:
           gotestsum_jsonfile="${go_test_dir}/${gotestsum_results_prefix}-${name:0:200}.json"    # test-results/go-test/results-testonly-main-1.json
           gotestsum_timing_events="failure-summary-${name:0:214}.json"                          # failure-summary-testonly-main-1.json
           failure_summary_file_name="failure-summary-${name:0:216}.md"                        # failure-summary-testonly-main-1.md
+          failure_details_file_name="failure-details-${name:0:200}-${GITHUB_RUN_ATTEMPT}.json"
           data_race_log_file="data-race.log"                                            # data-race.log
           data_race_log_download_pattern="data-race-${{ inputs.name }}*.log"            # data-race-testonly-main-*.log
           data_race_log_upload_key="data-race-${name:0:221}.log"                              # data-race-testonly-main-1.log
           {
             echo "name=${name}"
             echo "failure-summary-file-name=${failure_summary_file_name}"
+            echo "failure-details-file-name=${failure_details_file_name}"
             echo "data-race-log-file=${data_race_log_file}"
             echo "data-race-log-download-pattern=${data_race_log_download_pattern}"
             echo "data-race-log-upload-key=${data_race_log_upload_key}"
@@ -656,11 +658,12 @@ jobs:
             // If an error occurs, it will be logged so that we don't lose any information about the reason for failure.
             try {
               const fs = require("fs");
-              const result = await github.rest.actions.listJobsForWorkflowRun({
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
                 owner: context.repo.owner,
                 per_page: 100,
                 repo: context.repo.repo,
                 run_id: context.runId,
+                attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT),
               });
 
               // Determine what job name to use for the query. These values are hardcoded, because GHA doesn't
@@ -673,20 +676,23 @@ jobs:
                 case "fips":
                   prefixToSearchFor = 'Run Go tests with FIPS configuration / test-go (${{ matrix.id }})'
                   break
+                case "testonly":
+                  prefixToSearchFor = 'Run Go tests tagged with testonly / test-go (${{ matrix.id }})'
+                  break
                 default:
                   prefixToSearchFor = 'Run Go tests / test-go (${{ matrix.id }})'
               }
 
-              const jobData = result.data.jobs.filter(
-                (job) => job.name.startsWith(prefixToSearchFor)
+              const jobData = jobs.filter(
+                (job) => job.name === prefixToSearchFor
               );
-              if (jobData.length === 0) {
-                console.log("Warning: no job found matching prefix: " + prefixToSearchFor);
+              if (jobData.length !== 1) {
+                console.log("Warning: no unique job found matching: " + prefixToSearchFor);
                 return;
               }
               const url = jobData[0].html_url;
               const envVarName = "GH_JOB_URL";
-              const envVar = envVarName + "=" + url;
+              const envVar = envVarName + "=" + url + "\n";
               const envFile = process.env.GITHUB_ENV;
 
               await fs.promises.appendFile(envFile, envVar);
@@ -696,6 +702,7 @@ jobs:
               return
             }
       - if: success() || failure()
+        id: failure-summary
         name: Prepare failure summary
         continue-on-error: true
         run: |
@@ -707,7 +714,7 @@ jobs:
           # This filters out tests that failed on the first attempt but passed on rerun
           # (--rerun-fails), so only genuinely failing tests appear in the summary.
           jq -r -n '[inputs]
-          | group_by(.Package + (.Test // ""))
+          | group_by([.Package, (.Test // "")])
           | .[]
           | last(.[] | select(.Action == "pass" or .Action == "fail"))
           | select(.Action == "fail")
@@ -716,12 +723,63 @@ jobs:
           >> '${{ steps.metadata.outputs.failure-summary-file-name }}'
 
           if [ -s '${{ steps.metadata.outputs.failure-summary-file-name }}' ]; then
+            echo "has-failures=true" >> "$GITHUB_OUTPUT"
             {
               echo "| Test Type | Package | Test | Elapsed | Runner Index | Logs |"
               echo "| --------- | ------- | ---- | ------- | ------------ | ---- |"
               cat '${{ steps.metadata.outputs.failure-summary-file-name }}'
             } | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true' && needs.test-matrix.outputs.is-ent-repo == 'true'
+        id: failure-details-auth
+        name: Authenticate to Vault for failure reporting
+        timeout-minutes: 5
+        continue-on-error: true
+        # Test runs can outlive the Vault token acquired at job startup.
+        run: vault-auth
+      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true' && needs.test-matrix.outputs.is-ent-repo == 'true' && steps.failure-details-auth.outcome == 'success'
+        id: failure-details-secrets
+        name: Fetch failure reporting build token
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+        with:
+          url: ${{ steps.failure-details-auth.outputs.addr }}
+          caCertificate: ${{ steps.failure-details-auth.outputs.ca_certificate }}
+          token: ${{ steps.failure-details-auth.outputs.token }}
+          exportEnv: false
+          secrets: |
+            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
+      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true' && (needs.test-matrix.outputs.is-ent-repo != 'true' || steps.failure-details-secrets.outcome == 'success')
+        id: failure-details-pipeline
+        name: Set up failure reporting
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: ./.github/actions/set-up-pipeline
+        with:
+          github-token: ${{ needs.test-matrix.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.failure-details-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+      - if: (success() || failure()) && steps.failure-summary.outcome == 'success' && steps.failure-details-pipeline.outcome == 'success'
+        id: failure-details
+        name: Failure details
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          TEST_EVENTS: ${{ steps.metadata.outputs.gotestsum-jsonfile }}
+          DETAILS_MANIFEST: ${{ steps.metadata.outputs.failure-details-file-name }}
+          FAILURE_SUMMARY: ${{ steps.metadata.outputs.failure-summary-file-name }}
+        run: |
+          # Vault Go failure details
+          pipeline go render failure-details --github-output \
+            --events "$TEST_EVENTS" --manifest "$DETAILS_MANIFEST" --summary "$FAILURE_SUMMARY"
+      - if: (success() || failure()) && steps.failure-details.outputs.has-details == 'true'
+        name: Upload failure details metadata
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.metadata.outputs.failure-details-file-name }}
+          path: ${{ steps.metadata.outputs.failure-details-file-name }}
+          retention-days: 7
+          if-no-files-found: error
       - if: success() || failure()
         name: Upload failure summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

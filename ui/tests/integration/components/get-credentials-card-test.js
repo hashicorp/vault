@@ -7,11 +7,9 @@ import { module, test } from 'qunit';
 import { setupRenderingTest } from 'vault/tests/helpers';
 import { click, fillIn, render, typeIn } from '@ember/test-helpers';
 import { clickTrigger } from 'ember-power-select/test-support/helpers';
-import { selectChoose } from 'ember-power-select/test-support';
 import { hbs } from 'ember-cli-htmlbars';
 import sinon from 'sinon';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
-import { getErrorResponse } from 'vault/tests/helpers/api/error-response';
 
 module('Integration | Component | get-credentials-card', function (hooks) {
   setupRenderingTest(hooks);
@@ -19,13 +17,10 @@ module('Integration | Component | get-credentials-card', function (hooks) {
   hooks.beforeEach(function () {
     this.router = this.owner.lookup('service:router');
     this.router.transitionTo = sinon.stub();
-    this.dbListStub = sinon
-      .stub(this.owner.lookup('service:api').secrets, 'databaseListRoles')
-      .resolves({ keys: ['my-role'] });
-    this.staticListStub = sinon
-      .stub(this.owner.lookup('service:api').secrets, 'databaseListStaticRoles')
-      .resolves({ keys: [] });
-
+    this.set('options', [
+      { id: '10-static', name: '10-static' },
+      { id: '10', name: '10' },
+    ]);
     this.set('title', 'Get Credentials');
     this.set('searchLabel', 'Role to use');
   });
@@ -37,18 +32,15 @@ module('Integration | Component | get-credentials-card', function (hooks) {
   test('it shows a disabled button when no item is selected', async function (assert) {
     assert.expect(2);
     await render(
-      hbs`<GetCredentialsCard @title={{this.title}} @backend="database"  @searchLabel={{this.searchLabel}} @placeholder="Search for a role..." @models={{this.models}} />`
+      hbs`<GetCredentialsCard @title={{this.title}} @searchLabel={{this.searchLabel}} @placeholder="Search for a role..." @options={{this.options}} />`
     );
     assert.dom(GENERAL.button('Get credentials')).isDisabled();
     assert.dom(GENERAL.button('Get credentials')).hasText('Get credentials', 'Button has default text');
   });
 
-  test('it shows button that can be clicked to credentials route when an item is selected', async function (assert) {
-    assert.expect(4);
-    const models = ['database/role'];
-    this.set('models', models);
+  test('it shows the placeholder and offers the passed options', async function (assert) {
     await render(
-      hbs`<GetCredentialsCard @title={{this.title}} @searchLabel={{this.searchLabel}} @placeholder="Search for a role..." @models={{this.models}} />`
+      hbs`<GetCredentialsCard @title={{this.title}} @searchLabel={{this.searchLabel}} @placeholder="Search for a role..." @options={{this.options}} />`
     );
     assert
       .dom('[data-test-component="search-select"]#search-input-role')
@@ -57,60 +49,23 @@ module('Integration | Component | get-credentials-card', function (hooks) {
       .dom(GENERAL.searchSelect.trigger('search-input-role'))
       .hasText('Search for a role...', 'renders placeholder text passed to search select');
     await clickTrigger();
-    await selectChoose('', 'my-role');
-    assert.dom(GENERAL.button('Get credentials')).isEnabled();
-    await click(GENERAL.button('Get credentials'));
-    assert.propEqual(
-      this.router.transitionTo.lastCall.args,
-      ['vault.cluster.secrets.backend.credentials', 'my-role'],
-      'transitionTo is called with correct route and role name'
-    );
+
+    assert.dom(GENERAL.searchSelect.options).exists({ count: 2 }, 'All roles are offered');
+    assert.dom(GENERAL.searchSelect.option(0)).hasText('10-static');
+    assert.dom(GENERAL.searchSelect.option(1)).hasText('10');
   });
 
-  test('the Overview dropdown displays static and dynamic roles together', async function (assert) {
-    this.staticListStub.resolves({ keys: ['10-static', '8-static'] });
-    this.dbListStub.resolves({ keys: ['10', '8'] });
-
-    await render(hbs`
-      <GetCredentialsCard
-        @title={{this.title}}
-        @searchLabel={{this.searchLabel}}
-        @backend="database"
-        @models={{array "database/role"}}
-      />
-    `);
-    await clickTrigger();
-
-    assert.dom(GENERAL.searchSelect.options).exists({ count: 4 }, 'All four roles are offered');
-    ['10-static', '8-static', '10', '8'].forEach((role, index) => {
-      assert.dom(GENERAL.searchSelect.option(index)).hasText(role, `${role} is available`);
-    });
-    assert.true(
-      this.staticListStub.calledOnceWithExactly('database', true),
-      'Static roles are listed through the API client'
-    );
-    assert.true(
-      this.dbListStub.calledOnceWithExactly('database', true),
-      'Dynamic roles are listed through the API client'
-    );
-  });
-
-  for (const roleType of ['static', 'dynamic']) {
-    test(`an Overview ${roleType} role can be selected to retrieve credentials`, async function (assert) {
-      this.staticListStub.resolves({ keys: ['10-static'] });
-      this.dbListStub.resolves({ keys: ['10'] });
-      const role = roleType === 'static' ? '10-static' : '10';
-
+  for (const [index, role] of ['10-static', '10'].entries()) {
+    test(`a role can be selected to retrieve credentials (${role})`, async function (assert) {
       await render(hbs`
         <GetCredentialsCard
           @title={{this.title}}
           @searchLabel={{this.searchLabel}}
-          @backend="database"
-          @models={{array "database/role"}}
+          @options={{this.options}}
         />
       `);
       await click(GENERAL.searchSelect.trigger('search-input-role'));
-      await click(GENERAL.searchSelect.option(roleType === 'static' ? 0 : 1));
+      await click(GENERAL.searchSelect.option(index));
 
       assert.dom(GENERAL.searchSelect.selectedOption()).hasText(role, 'The chosen role is displayed');
       assert.dom(GENERAL.button('Get credentials')).isEnabled('Credentials can be retrieved');
@@ -122,44 +77,15 @@ module('Integration | Component | get-credentials-card', function (hooks) {
         'Navigation passes the role name without requiring a role type'
       );
     });
-
-    for (const status of [403, 404]) {
-      test(`Overview displays ${roleType} roles when the other role list returns ${status}`, async function (assert) {
-        const successful = roleType === 'static' ? this.staticListStub : this.dbListStub;
-        const unsuccessful = roleType === 'static' ? this.dbListStub : this.staticListStub;
-        const role = `${roleType}-role`;
-        successful.resolves({ keys: [role] });
-        unsuccessful.rejects(getErrorResponse({ errors: ['permission denied'] }, status));
-
-        await render(hbs`
-          <GetCredentialsCard
-            @title={{this.title}}
-            @searchLabel={{this.searchLabel}}
-            @backend="database"
-            @models={{array "database/role"}}
-          />
-        `);
-        await click(GENERAL.searchSelect.trigger('search-input-role'));
-        await click(GENERAL.searchSelect.option());
-
-        assert
-          .dom(GENERAL.searchSelect.selectedOption())
-          .hasText(role, 'The accessible role remains selectable');
-        assert.dom(GENERAL.button('Get credentials')).isEnabled('A failed list does not block retrieval');
-      });
-    }
   }
 
-  test('Overview allows entering a role name when both role lists are forbidden', async function (assert) {
-    this.staticListStub.rejects(getErrorResponse({ errors: ['permission denied'] }, 403));
-    this.dbListStub.rejects(getErrorResponse({ errors: ['permission denied'] }, 403));
-
+  test('it allows entering a role name when the roles could not be listed', async function (assert) {
+    this.set('options', null);
     await render(hbs`
       <GetCredentialsCard
         @title={{this.title}}
         @searchLabel={{this.searchLabel}}
-        @backend="database"
-        @models={{array "database/role"}}
+        @options={{this.options}}
       />
     `);
     await typeIn(GENERAL.inputSearch('search-input-role'), '10-static');
@@ -173,16 +99,13 @@ module('Integration | Component | get-credentials-card', function (hooks) {
     );
   });
 
-  test('Overview allows entering a role name when both role lists are empty', async function (assert) {
-    this.staticListStub.rejects(getErrorResponse({}, 404));
-    this.dbListStub.rejects(getErrorResponse({}, 404));
-
+  test('it allows entering a role name in the dropdown when there are no roles', async function (assert) {
+    this.set('options', []);
     await render(hbs`
       <GetCredentialsCard
         @title={{this.title}}
         @searchLabel={{this.searchLabel}}
-        @backend="database"
-        @models={{array "database/role"}}
+        @options={{this.options}}
       />
     `);
     await click(GENERAL.searchSelect.trigger('search-input-role'));
@@ -195,7 +118,7 @@ module('Integration | Component | get-credentials-card', function (hooks) {
     assert.propEqual(
       this.router.transitionTo.lastCall.args,
       ['vault.cluster.secrets.backend.credentials', '10-static'],
-      'The manually entered role can be used without a successful list response'
+      'The manually entered role can be used without any listed roles'
     );
   });
 });

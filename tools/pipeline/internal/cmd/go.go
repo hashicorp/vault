@@ -20,6 +20,7 @@ func newGoCmd() *cobra.Command {
 	goCmd.AddCommand(newGoDiffCmd())
 	goCmd.AddCommand(newGoGroupCmd())
 	goCmd.AddCommand(newGoListCmd())
+	goCmd.AddCommand(newGoRenderCmd())
 	goCmd.AddCommand(newGoSyncCmd())
 
 	return goCmd

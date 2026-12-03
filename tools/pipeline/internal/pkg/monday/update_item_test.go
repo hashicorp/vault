@@ -74,7 +74,7 @@ func TestUpdateItemReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -83,11 +83,10 @@ func TestUpdateItemReq_Run(t *testing.T) {
 	}
 
 	updateReq := &UpdateItemReq{
-		BoardID:    "1111111111",
-		ItemID:     "2222222222",
-		ColumnID:   "status",
-		Value:      "Done",
-		retryDelay: time.Millisecond,
+		BoardID:  "1111111111",
+		ItemID:   "2222222222",
+		ColumnID: "status",
+		Value:    "Done",
 	}
 	updateVars := map[string]any{
 		"boardId":  "1111111111",
@@ -136,6 +135,157 @@ func TestUpdateItemReq_Run(t *testing.T) {
 			}
 			require.NoError(t, err)
 			// Make sure the response is mapped into the result
+			require.Equal(t, tc.wantRes, res)
+		})
+	}
+}
+
+// TestUpdateItemReq_Run_ColumnValues verifies that ColumnValues is sent through
+// change_multiple_column_values with the JSON exactly as given, that invalid or
+// conflicting input is rejected before any request is sent, that column errors
+// from the API (a missing status label, an invalid date) are surfaced with their
+// message and not retried.
+func TestUpdateItemReq_Run_ColumnValues(t *testing.T) {
+	t.Parallel()
+
+	const (
+		multiMutation = `mutation ($boardId:ID!$columnValues:JSON!$itemId:ID!){change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $columnValues){id,name}}`
+
+		boardID   = "1111111111"
+		itemID    = "2222222222"
+		colValues = `{"status": {"label": "Done"}, "date_mm1kazjt": {"date": "2026-11-06"}}`
+
+		// Response bodies captured or shaped like Monday.com responses.
+		successResponse  = `{"data":{"change_multiple_column_values":{"id":"2222222222","name":"Item 1"}}}`
+		missingLabelResp = `{"errors":[{"message":"This status label doesn't exist","path":["change_multiple_column_values"],"extensions":{"code":"ColumnValueException","error_data":{"column_validation_error_code":"missingLabel"}}}],"data":{"change_multiple_column_values":null}}`
+		invalidDateResp  = `{"errors":[{"message":"invalid date value","path":["change_multiple_column_values"],"extensions":{"code":"ColumnValueException","error_data":{"column_validation_error_code":"invalidDate"}}}],"data":{"change_multiple_column_values":null}}`
+	)
+
+	// wireRequest is the GraphQL request body that Run() sends to the server.
+	type wireRequest struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+
+	// serverReply is one canned response from the fake Monday.com server.
+	type serverReply struct {
+		status int
+		body   string
+	}
+
+	ok := func(body string) serverReply { return serverReply{status: 200, body: body} }
+
+	// run executes req against an httptest server that answers each request
+	// with the next reply (the last reply repeats), and returns the result
+	// along with every request the server saw.
+	run := func(t *testing.T, req *UpdateItemReq, replies []serverReply) (*UpdateItemRes, []wireRequest, error) {
+		t.Helper()
+
+		var reqs []wireRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var got wireRequest
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			reqs = append(reqs, got)
+			rep := replies[min(len(reqs)-1, len(replies)-1)]
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(rep.status)
+			_, _ = w.Write([]byte(rep.body))
+		}))
+		t.Cleanup(srv.Close)
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
+		res, err := req.Run(context.Background(), c)
+		return res, reqs, err
+	}
+
+	colReq := &UpdateItemReq{
+		BoardID:      boardID,
+		ItemID:       itemID,
+		ColumnValues: colValues,
+	}
+	colVars := map[string]any{
+		"boardId":      boardID,
+		"itemId":       itemID,
+		"columnValues": colValues,
+	}
+	colRes := &UpdateItemRes{
+		ItemID:   itemID,
+		ItemName: "Item 1",
+		NewValue: colValues,
+	}
+
+	for name, tc := range map[string]struct {
+		req          *UpdateItemReq
+		replies      []serverReply // the last reply repeats
+		wantRequests int
+		wantRes      *UpdateItemRes
+		wantErrMsg   string
+	}{
+		"success: JSON sent as given": {
+			req:          colReq,
+			replies:      []serverReply{ok(successResponse)},
+			wantRequests: 1,
+			wantRes:      colRes,
+		},
+		"no retry: missing status label is surfaced": {
+			req:          colReq,
+			replies:      []serverReply{ok(missingLabelResp)},
+			wantRequests: 1,
+			wantErrMsg:   "This status label doesn't exist",
+		},
+		"no retry: invalid date is surfaced": {
+			req:          colReq,
+			replies:      []serverReply{ok(invalidDateResp)},
+			wantRequests: 1,
+			wantErrMsg:   "invalid date value",
+		},
+		"invalid JSON rejected before any request": {
+			req:          &UpdateItemReq{BoardID: boardID, ItemID: itemID, ColumnValues: `{"status":`},
+			replies:      []serverReply{ok(successResponse)},
+			wantRequests: 0,
+			wantErrMsg:   "must be a JSON object",
+		},
+		"non-object JSON rejected before any request": {
+			req:          &UpdateItemReq{BoardID: boardID, ItemID: itemID, ColumnValues: `["a"]`},
+			replies:      []serverReply{ok(successResponse)},
+			wantRequests: 0,
+			wantErrMsg:   "must be a JSON object",
+		},
+		"empty object rejected before any request": {
+			req:          &UpdateItemReq{BoardID: boardID, ItemID: itemID, ColumnValues: `{}`},
+			replies:      []serverReply{ok(successResponse)},
+			wantRequests: 0,
+			wantErrMsg:   "at least one column",
+		},
+		"combined with column id rejected before any request": {
+			req:          &UpdateItemReq{BoardID: boardID, ItemID: itemID, ColumnID: "status", ColumnValues: colValues},
+			replies:      []serverReply{ok(successResponse)},
+			wantRequests: 0,
+			wantErrMsg:   "cannot be combined",
+		},
+		"combined with value rejected before any request": {
+			req:          &UpdateItemReq{BoardID: boardID, ItemID: itemID, Value: "Done", ColumnValues: colValues},
+			replies:      []serverReply{ok(successResponse)},
+			wantRequests: 0,
+			wantErrMsg:   "cannot be combined",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			res, reqs, err := run(t, tc.req, tc.replies)
+
+			require.Len(t, reqs, tc.wantRequests)
+			for _, got := range reqs {
+				require.Equal(t, multiMutation, got.Query)
+				require.Equal(t, colVars, got.Variables)
+			}
+
+			if tc.wantErrMsg != "" {
+				require.ErrorContains(t, err, tc.wantErrMsg)
+				require.Nil(t, res)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tc.wantRes, res)
 		})
 	}

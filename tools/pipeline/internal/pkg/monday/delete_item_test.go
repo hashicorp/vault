@@ -97,7 +97,7 @@ func TestDeleteItemReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 
 		res, err := req.Run(context.Background(), c)
 		mu.Lock()
@@ -206,7 +206,7 @@ func TestDeleteItemReq_Run(t *testing.T) {
 			},
 		},
 		"no retry: HTTP 401 on the read sends no mutation": {
-			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item", retryDelay: time.Millisecond},
+			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item"},
 			replies:      []serverReply{httpErr(401)},
 			wantRequests: []wireRequest{read(itemID)},
 			wantErrMsg:   "items query",
@@ -214,7 +214,7 @@ func TestDeleteItemReq_Run(t *testing.T) {
 		"delete: response lost, then the retry succeeds": {
 			// Monday.com accepts a repeated delete_item, so a retry after a
 			// lost response returns success.
-			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item", retryDelay: time.Millisecond},
+			req:          &DeleteItemReq{BoardID: boardID, ItemID: itemID, ExpectName: "Test item"},
 			replies:      []serverReply{ok(itemResponse), httpErr(503), ok(deleteResponse)},
 			wantRequests: []wireRequest{read(itemID), del(itemID), del(itemID)},
 			wantRes:      &deletedItemRes,

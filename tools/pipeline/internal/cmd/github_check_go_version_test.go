@@ -38,6 +38,29 @@ func TestGithubCheckGoVersionCmd_RequiredFlags(t *testing.T) {
 	}
 }
 
+// TestGithubCheckGoVersionCmd_FileFlag verifies that --file defaults to
+// .go-version so existing Vault workflows keep their behavior, and that an
+// explicit value is passed through to the request.
+func TestGithubCheckGoVersionCmd_FileFlag(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"default":  {args: []string{"--repo", "vault-enterprise"}, want: ".go-version"},
+		"override": {args: []string{"--repo", "other-repo", "--file", "tools/go-version"}, want: "tools/go-version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkGoVersionReq = &github.CheckGoVersionReq{}
+			cmd := newGithubCheckGoVersionCmd()
+			cmd.RunE = func(cmd *cobra.Command, args []string) error { return nil }
+			cmd.SetArgs(tc.args)
+
+			require.NoError(t, cmd.Execute())
+			require.Equal(t, tc.want, checkGoVersionReq.File)
+		})
+	}
+}
+
 // TestBranchesToCheck verifies that positional branch arguments take precedence
 // over the branches derived from the versions config, including when
 // --include-main is set, and that the config is used when no args are given.
@@ -73,6 +96,25 @@ func TestBranchesToCheck(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tc.want, branchesToCheck(tc.args, dec, tc.includeMain))
+		})
+	}
+}
+
+// TestBranchesToCheck_NoVersionsConfig verifies that positional branches work
+// in a repository without .release/versions.hcl, where the versions config is
+// absent or failed to decode, so the command is usable outside Vault.
+func TestBranchesToCheck_NoVersionsConfig(t *testing.T) {
+	t.Parallel()
+
+	args := []string{"main", "release/2.x"}
+
+	for name, dec := range map[string]*releases.DecodeRes{
+		"nil decode result":     nil,
+		"decode without config": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, args, branchesToCheck(args, dec, true))
 		})
 	}
 }

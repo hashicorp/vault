@@ -498,7 +498,7 @@ const warnNotDemoReady = () => {
     );
     console.warn('[record-e2e-video] They import `test` from @playwright/test instead of e2e/fixtures/demo,');
     console.warn('[record-e2e-video] so there is no cursor or pause before clicks. Record a demo-ready spec');
-    console.warn('[record-e2e-video] instead (playwright skill, references/video.md § Demo-ready specs).\n');
+    console.warn('[record-e2e-video] instead (playwright skill, references/demo-ready.md).\n');
   }
 };
 

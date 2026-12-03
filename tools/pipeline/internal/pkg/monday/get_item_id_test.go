@@ -75,16 +75,16 @@ func TestGetItemIDReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := req.Run(context.Background(), c)
 		return res, reqs, err
 	}
 
 	boardReq := func(itemName string) *GetItemIDReq {
-		return &GetItemIDReq{BoardID: "1010222", ItemName: itemName, retryDelay: time.Millisecond}
+		return &GetItemIDReq{BoardID: "1010222", ItemName: itemName}
 	}
 	parentReq := func(itemName string) *GetItemIDReq {
-		return &GetItemIDReq{ParentID: "5050606", ItemName: itemName, retryDelay: time.Millisecond}
+		return &GetItemIDReq{ParentID: "5050606", ItemName: itemName}
 	}
 
 	boardVars := func(itemName string) map[string]any {
@@ -231,7 +231,7 @@ func TestGetItemIDReq_Run_Pagination(t *testing.T) {
 			_, _ = w.Write([]byte(replies[min(len(reqs)-1, len(replies)-1)]))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := (&GetItemIDReq{BoardID: "1010222", ItemName: name}).Run(context.Background(), c)
 		return res, reqs, err
 	}
@@ -285,7 +285,7 @@ func TestGetItemIDReq_Run_Unique(t *testing.T) {
 			_, _ = w.Write([]byte(replies[min(n-1, len(replies)-1)]))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := (&GetItemIDReq{BoardID: "1010222", ItemName: "Release Checklist", Unique: true}).Run(context.Background(), c)
 		return res, n, err
 	}
