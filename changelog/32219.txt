@@ -1,0 +1,3 @@
+```release-note:bug
+core/ha: Fix service registration (e.g. the Kubernetes `vault-active` pod label) remaining active on a node that fails post-unseal setup after acquiring the HA lock.
+```
