@@ -52,20 +52,14 @@ scenario "migrate_ce_to_ent" {
     consul_edition  = global.consul_editions
     distro          = global.distros_aws
     // The edition that we are migrating to. The cluster always starts as "ce".
-    edition    = global.editions
+    edition    = global.enterprise_editions
     ip_version = global.ip_versions
     seal       = global.seals
 
-    // PKCS#11 can only be used with hsm editions
+    // The cluster always starts as CE with the matrix seal, and a CE binary can't use a PKCS#11
+    // seal, so it fails to start. This applies even when the target edition is an hsm edition.
     exclude {
-      seal    = ["pkcs11"]
-      edition = [for e in matrix.edition : e if !strcontains(e, "hsm")]
-    }
-
-    // softhsm packages not available for sles
-    exclude {
-      seal   = ["pkcs11"]
-      distro = ["sles"]
+      seal = ["pkcs11"]
     }
 
     // Testing in IPV6 mode is currently implemented for integrated Raft storage only
