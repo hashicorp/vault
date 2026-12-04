@@ -42,6 +42,7 @@ const methodAuthenticationTests = (test) => {
       ...TOKEN_DATA[this.authType],
       // there are other tests that confirm this calculation happens as expected, just copy value from spy
       tokenExpirationEpoch: persistedTokenData.tokenExpirationEpoch,
+      loggedInAt: persistedTokenData.loggedInAt,
     };
 
     assert.strictEqual(tokenName, this.tokenName, 'setTokenData is called with expected token name');
@@ -262,6 +263,7 @@ module('Integration | Component | auth | page | method authentication', function
         ...TOKEN_DATA[this.authType],
         // there are other tests that confirm this calculation happens as expected, just copy value from spy
         tokenExpirationEpoch: persistedTokenData.tokenExpirationEpoch,
+        loggedInAt: persistedTokenData.loggedInAt,
       };
       assert.strictEqual(tokenName, this.tokenName, 'setTokenData is called with expected token name');
       assert.propEqual(persistedTokenData, expectedTokenData, 'setTokenData is called with expected data');
