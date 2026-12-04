@@ -312,6 +312,11 @@ jobs:
           # directives that are shared. This allows enterprise to use enterprise plugin 'replace'
           # directives and not fail this check. We also have this run in a non-failing job to handle
           # cases where multiple PRs are changing go.mod in enteprise an CE.
+          # Known, intentional version drifts of shared modules can be allowed with a repeatable
+          # '--allow-require=<module>:<enterprise-version>:<ce-version>' flag. Both versions must
+          # match, so any other drift of that module still fails the check.
+          # The azure secrets engine plugin is intentionally pinned to different versions on
+          # enterprise and CE. Update the allowed pair whenever either branch bumps that plugin.
 
           # Strip the ce/ prefix off of the PR base ref
           ent_base_ref="${BASE_REF#ce/}"
@@ -329,6 +334,7 @@ jobs:
             --b-branch "$HEAD_REF" \
               --strict-replace=false \
               --strict-require=false \
+              --allow-require=github.com/hashicorp/vault-plugin-secrets-azure:v0.28.5:v0.25.1 \
               --workspace-modules \
               --comment-pr "$PR_NUMBER" \
                 --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
