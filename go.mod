@@ -156,7 +156,7 @@ require (
 	github.com/hashicorp/vault-plugin-auth-alicloud v0.24.2
 	github.com/hashicorp/vault-plugin-auth-azure v0.25.2
 	github.com/hashicorp/vault-plugin-auth-cf v0.24.2
-	github.com/hashicorp/vault-plugin-auth-gcp v0.24.2
+	github.com/hashicorp/vault-plugin-auth-gcp v0.24.3
 	github.com/hashicorp/vault-plugin-auth-jwt v0.27.4
 	github.com/hashicorp/vault-plugin-auth-kerberos v0.18.2
 	github.com/hashicorp/vault-plugin-auth-kubernetes v0.25.1
