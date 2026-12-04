@@ -834,8 +834,8 @@ github.com/hashicorp/vault-plugin-auth-cf v0.24.2 h1:3vdW+i45b/afUr7uHN5NTem5Ri1
 github.com/hashicorp/vault-plugin-auth-cf v0.24.2/go.mod h1:7Hk4LzXaA6urdXkSh9SJ09tSe4JyjTrUfK7lQgOBF54=
 github.com/hashicorp/vault-plugin-auth-gcp v0.24.2 h1:Me1dE0hKXLRw3gHohTA1qc44zPyBw/xwo3rpW3HCOg4=
 github.com/hashicorp/vault-plugin-auth-gcp v0.24.2/go.mod h1:nAG7jcqB+pq/o3yP4CyW87zQRTglkS0LkJY8yqs/7Eg=
-github.com/hashicorp/vault-plugin-auth-jwt v0.27.2 h1:/1l31rYjc7FJ2fXkeHI2EagvfEwHExD9/pD3UM55CPg=
-github.com/hashicorp/vault-plugin-auth-jwt v0.27.2/go.mod h1:p50iZajVi+F/DdegVVV18cMceF14fpFSwvcbcnDvKTg=
+github.com/hashicorp/vault-plugin-auth-jwt v0.27.4 h1:xHu9SuJwjGrhWDXGB3qw5GAgFXeucOzgm0eAKM4trmk=
+github.com/hashicorp/vault-plugin-auth-jwt v0.27.4/go.mod h1:ikB/I6q9QpmrB9gGZwVPQwo/Jwp7SUWyvIEzWIrhO1k=
 github.com/hashicorp/vault-plugin-auth-kerberos v0.18.1 h1:53Vth8Kmnw7iUfjc65NW23xUOsxSGYVNAs3Hif/hhwI=
 github.com/hashicorp/vault-plugin-auth-kerberos v0.18.1/go.mod h1:h4V+/E+C/4ijT78rsCooG3iTcBzwGh4Not47Gd4JXfU=
 github.com/hashicorp/vault-plugin-auth-kubernetes v0.25.1 h1:lJwWhwe++aOWjOhYlKl878ZFVC29Hmp7ELwq5yExq6Q=
