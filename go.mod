@@ -91,7 +91,7 @@ require (
 	github.com/ghodss/yaml v1.0.1-0.20190212211648-25d852aebe32
 	github.com/go-errors/errors v1.5.1
 	github.com/go-jose/go-jose/v4 v4.1.9
-	github.com/go-ldap/ldap/v3 v3.4.13
+	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/go-test/deep v1.1.1
 	github.com/go-zookeeper/zk v1.0.3
@@ -158,7 +158,7 @@ require (
 	github.com/hashicorp/vault-plugin-auth-cf v0.24.1
 	github.com/hashicorp/vault-plugin-auth-gcp v0.24.2
 	github.com/hashicorp/vault-plugin-auth-jwt v0.27.2
-	github.com/hashicorp/vault-plugin-auth-kerberos v0.18.1
+	github.com/hashicorp/vault-plugin-auth-kerberos v0.18.2-0.20261201003527-86fe156a6c89
 	github.com/hashicorp/vault-plugin-auth-kubernetes v0.25.1
 	github.com/hashicorp/vault-plugin-auth-oci v0.22.1
 	github.com/hashicorp/vault-plugin-database-couchbase v0.17.1
