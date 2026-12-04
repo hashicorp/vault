@@ -513,8 +513,8 @@ github.com/hashicorp/vault-plugin-auth-jwt v0.27.4 h1:xHu9SuJwjGrhWDXGB3qw5GAgFX
 github.com/hashicorp/vault-plugin-auth-jwt v0.27.4/go.mod h1:ikB/I6q9QpmrB9gGZwVPQwo/Jwp7SUWyvIEzWIrhO1k=
 github.com/hashicorp/vault-plugin-auth-kerberos v0.18.1 h1:53Vth8Kmnw7iUfjc65NW23xUOsxSGYVNAs3Hif/hhwI=
 github.com/hashicorp/vault-plugin-auth-kerberos v0.18.1/go.mod h1:h4V+/E+C/4ijT78rsCooG3iTcBzwGh4Not47Gd4JXfU=
-github.com/hashicorp/vault-plugin-auth-oci v0.22.1 h1:tN2/PE+g9O7WRq2BFyIzL/lDYEMYGfjIe2O6O75CWGk=
-github.com/hashicorp/vault-plugin-auth-oci v0.22.1/go.mod h1:B2XoB4vzBO3NLOTdkRJmpqIno+BkDV7Ps1kerDSQYpk=
+github.com/hashicorp/vault-plugin-auth-oci v0.22.2 h1:3PxMFvL+LHsXkE6CNkAQvK/+jJGoy1+TMg0VMIH9btg=
+github.com/hashicorp/vault-plugin-auth-oci v0.22.2/go.mod h1:xh283H2GRax7TXa5QB41eTIHBRKxaAFmCpPNJKus6ag=
 github.com/hashicorp/yamux v0.1.2 h1:XtB8kyFOyHXYVFnwT5C3+Bdo8gArse7j2AQ0DA0Uey8=
 github.com/hashicorp/yamux v0.1.2/go.mod h1:C+zze2n6e/7wshOZep2A70/aQU6QBRWJO/G6FT1wIns=
 github.com/huandu/xstrings v1.5.0 h1:2ag3IFq9ZDANvthTwTiqSSZLjDc+BedvHPAp5tJy2TI=
