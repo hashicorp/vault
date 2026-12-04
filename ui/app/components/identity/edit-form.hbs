@@ -82,8 +82,13 @@
           disabled={{this.save.isRunning}}
           data-test-submit
         />
-        {{#if (or (eq @mode "merge") (eq @mode "create"))}}
-          <Hds::Button @text="Cancel" @color="secondary" @route={{this.cancelLink}} data-test-cancel-link />
+        {{#if (or @cancelRoute (eq @mode "merge") (eq @mode "create"))}}
+          <Hds::Button
+            @text="Cancel"
+            @color="secondary"
+            @route={{if @cancelRoute @cancelRoute this.cancelLink}}
+            data-test-cancel-link
+          />
         {{else}}
           <Hds::Button
             @text="Cancel"
