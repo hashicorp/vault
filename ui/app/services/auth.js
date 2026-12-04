@@ -97,9 +97,12 @@ export default Service.extend({
   }),
 
   // returns the key for the token to use
+  // When several sessions exist for the cluster, the most recent login wins so a stale entry can't shadow it.
   currentTokenName: computed('activeClusterId', 'tokens', 'tokens.[]', function () {
     const regex = new RegExp(this.activeClusterId);
-    return this.tokens.find((key) => regex.test(key));
+    const matches = this.tokens.filter((key) => regex.test(key));
+    const loggedInAt = (key) => this.getTokenData(key)?.loggedInAt || 0;
+    return matches.reduce((newest, key) => (loggedInAt(key) > loggedInAt(newest) ? key : newest), matches[0]);
   }),
 
   currentToken: computed('currentTokenName', function () {
@@ -269,6 +272,7 @@ export default Service.extend({
       renewable,
       token,
       userRootNamespace,
+      loggedInAt: this.now(),
       // Only include namespacePath if it exists
       ...(namespacePath && { namespacePath }),
     };
@@ -285,6 +289,8 @@ export default Service.extend({
 
     // Set token name and store data
     const tokenName = this.generateTokenName({ backend: authMethodType, clusterId }, policies);
+    // A cluster has one active session, so drop leftovers from earlier logins that could shadow this one
+    this.clearClusterSessions(tokenName);
     this.set('tokens', addToArray(this.tokens, tokenName));
     this.setTokenData(tokenName, persistedTokenData);
     return resolve({
@@ -480,6 +486,13 @@ export default Service.extend({
     const tokenNames = this.tokens.without(tokenName);
     this.removeTokenData(tokenName);
     this.set('tokens', tokenNames);
+  },
+
+  // Removes every stored session for the active cluster except `keep`. Used on the login route, which is only
+  // reachable without a usable token, and on successful login, so leftovers can't shadow the new session.
+  clearClusterSessions(keep) {
+    const suffix = `${TOKEN_SEPARATOR}${this.activeClusterId}`;
+    this.tokens.filter((key) => key.endsWith(suffix) && key !== keep).forEach((key) => this.deleteToken(key));
   },
 
   // Depending on where auth happens (mfa/validate, renew-self or the method's login) the auth data
