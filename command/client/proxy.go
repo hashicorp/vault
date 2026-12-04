@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package command
@@ -676,11 +676,19 @@ func (c *ProxyCommand) Run(args []string) int {
 		// Create a muxer and add paths relevant for the lease cache layer
 		mux := http.NewServeMux()
 		quitEnabled := lnConfig.ProxyAPI != nil && lnConfig.ProxyAPI.EnableQuit
+		quitHandler := c.handleQuit(quitEnabled)
+		if lnConfig.RequireRequestHeader {
+			quitHandler = verifyRequestHeader(quitHandler)
+		}
 
 		mux.Handle(consts.ProxyPathMetrics, c.handleMetrics())
 		if "metrics_only" != lnConfig.Role {
-			mux.Handle(consts.ProxyPathCacheClear, leaseCache.HandleCacheClear(ctx))
-			mux.Handle(consts.ProxyPathQuit, c.handleQuit(quitEnabled))
+			cacheClearHandler := leaseCache.HandleCacheClear(ctx)
+			if lnConfig.RequireRequestHeader {
+				cacheClearHandler = verifyRequestHeader(cacheClearHandler)
+			}
+			mux.Handle(consts.ProxyPathCacheClear, cacheClearHandler)
+			mux.Handle(consts.ProxyPathQuit, quitHandler)
 			mux.Handle("/", muxHandler)
 		}
 
