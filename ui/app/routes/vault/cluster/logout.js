@@ -26,6 +26,8 @@ export default class LogoutRoute extends Route {
   beforeModel({ to: { queryParams } }) {
     const ns = this.namespaceService.path;
     this.auth.deleteCurrentToken();
+    // Leftover sessions would otherwise be reloaded after logout and keep the user off the login page.
+    this.auth.clearClusterSessions();
     this.controlGroup.deleteTokens();
     this.namespaceService.reset();
     this.console.set('isOpen', false);

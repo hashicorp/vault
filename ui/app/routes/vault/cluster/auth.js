@@ -29,6 +29,8 @@ export default class AuthRoute extends Route {
     if (this.auth.currentToken) {
       return this.router.replaceWith(REDIRECT);
     }
+    // no usable token, so any stored session for this cluster is stale and would shadow the new login
+    this.auth.clearClusterSessions();
     return this.version.fetchFeatures();
   }
 
