@@ -121,6 +121,7 @@ export default Service.extend({
   init() {
     this._super(...arguments);
     this.checkForRootToken();
+    this.removeTokenlessData();
   },
 
   generateTokenName({ backend, clusterId }, policies) {
@@ -250,6 +251,10 @@ export default Service.extend({
     const currentNamespace = this.namespaceService.path || '';
     // Only pull out the necessary data
     const { authMethodType, authMountPath, entityId, policies, renewable, token, ttl } = authResponseData;
+    // storing an entry without a token would log the user out and shadow later logins
+    if (!token) {
+      throw new Error(`The ${authMethodType} login response did not include a token.`);
+    }
 
     // Lookup token for additional data that may be missing from the method's login response
     const { displayName, expireTime, namespacePath } = await this.lookupTokenData(token, !!currentNamespace, {
@@ -404,6 +409,16 @@ export default Service.extend({
     this.getTokensFromStorage().forEach((key) => {
       const data = this.getTokenData(key);
       if (data && data.policies && data.policies.includes('root')) {
+        this.removeTokenData(key);
+      }
+    });
+  },
+
+  // entries without a token can never authenticate, but currentTokenName would still pick them
+  removeTokenlessData() {
+    this.getTokensFromStorage().forEach((key) => {
+      const data = this.getTokenData(key);
+      if (data && !data.token) {
         this.removeTokenData(key);
       }
     });

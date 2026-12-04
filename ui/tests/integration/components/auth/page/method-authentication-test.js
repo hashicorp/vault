@@ -222,6 +222,21 @@ module('Integration | Component | auth | page | method authentication', function
     });
 
     methodAuthenticationTests(test);
+
+    // https://github.com/hashicorp/vault/issues/32193
+    test('it stores the token when the login response has an empty data object', async function (assert) {
+      this.response = { ...RESPONSE_STUBS.okta, data: {} };
+      this.stubRequests();
+      await this.renderComponent();
+      await fillIn(AUTH_FORM.selectMethod, this.authType);
+      await fillInLoginFields(this.loginData);
+      await click(GENERAL.submitButton);
+      await waitUntil(() => this.setTokenDataSpy.calledOnce);
+
+      const [tokenName, persistedTokenData] = this.setTokenDataSpy.lastCall.args;
+      assert.strictEqual(tokenName, this.tokenName, 'setTokenData is called with expected token name');
+      assert.strictEqual(persistedTokenData.token, TOKEN_DATA.okta.token, 'setTokenData has expected token');
+    });
   });
 
   module('radius', function (hooks) {

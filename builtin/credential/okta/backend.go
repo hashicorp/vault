@@ -137,9 +137,9 @@ func (b *backend) Login(ctx context.Context, req *logical.Request, username, pas
 		return nil, logical.ErrorResponse("okta auth method unexpected failure"), nil, nil
 	}
 
-	oktaResponse := &logical.Response{
-		Data: map[string]interface{}{},
-	}
+	// Leave Data nil: an empty map is serialized as "data": {}, which clients
+	// that pick "data" over "auth" (like the web UI) mistake for the login result.
+	oktaResponse := &logical.Response{}
 
 	// More about Okta's Auth transaction state here:
 	// https://developer.okta.com/docs/api/resources/authn#transaction-state
