@@ -723,6 +723,11 @@ func (c *Core) waitForLeadership(newLeaderCh chan func(), manualStepDownCh, stop
 			c.activeTime = time.Now()
 			c.leaderUUID = uuid
 			c.metricSink.SetGaugeWithLabels([]string{"core", "active"}, 1, nil)
+		} else {
+			// postUnseal tears itself down on failure; undo what this loop set
+			// up for active duty.
+			activeCtxCancel()
+			c.heldHALock = nil
 		}
 
 		close(continueCh)
@@ -732,6 +737,15 @@ func (c *Core) waitForLeadership(newLeaderCh chan func(), manualStepDownCh, stop
 		if err != nil {
 			c.logger.Error("post-unseal setup failed", "error", err)
 			lock.Unlock()
+
+			// advertiseLeader already advertised this node as active, so
+			// advertise it as a standby again.
+			if c.serviceRegistration != nil {
+				if err := c.serviceRegistration.NotifyActiveStateChange(false); err != nil {
+					c.logger.Warn("failed to notify standby status", "error", err)
+				}
+			}
+
 			metrics.MeasureSince([]string{"core", "leadership_setup_failed"}, activeTime)
 			continue
 		}
