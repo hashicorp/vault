@@ -28,7 +28,7 @@ func (c *NamespaceAPIUnlockCommand) Synopsis() string {
 
 func (c *NamespaceAPIUnlockCommand) Help() string {
 	helpText := `
-Usage: ` + c.BinaryName + ` namespace unlock [options] PATH
+Usage: ` + c.BinaryName + ` namespace unlock [options] [PATH]
 
 	Unlock the current namespace, and all descendants, with unlock key:
 
@@ -40,7 +40,7 @@ Usage: ` + c.BinaryName + ` namespace unlock [options] PATH
 
 	Unlock a child namespace, and all of its descendants (e.g. ns1/ns2/):
 
-		$ ` + c.BinaryName + ` namespace lock -unlock-key=<key> ns1/ns2
+		$ ` + c.BinaryName + ` namespace unlock -unlock-key=<key> ns1/ns2
 
 ` + c.Flags().Help()
 
