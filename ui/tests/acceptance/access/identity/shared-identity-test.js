@@ -63,6 +63,21 @@ module('Acceptance | Create groups and entities alias test', function (hooks) {
   });
 
   for (const itemType of ['groups', 'entities']) {
+    test(`${itemType}: it can rename an existing identity record`, async function (assert) {
+      const name = `${itemType}-${uuidv4()}`;
+      const newName = `${name}-renamed`;
+      const id = await createEntityOrGroup(itemType, name);
+      const nameInput = GENERAL.inputByAttr('name');
+
+      await visit(`/vault/access/identity/${itemType}/edit/${id}`);
+      assert.dom(nameInput).hasValue(name).isNotDisabled();
+      await fillIn(nameInput, newName);
+      await click(GENERAL.submitButton);
+
+      assert.strictEqual(currentURL(), `/vault/access/identity/${itemType}/${id}/details`);
+      assert.dom(GENERAL.infoRowValue('Name')).hasText(newName);
+    });
+
     test(`${itemType}: it allows create, list, delete of an entity alias`, async function (assert) {
       const name = `${itemType}-${uuidv4()}`;
       const itemGeneratedId = await createEntityOrGroup(itemType, name);
