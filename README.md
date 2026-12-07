@@ -295,3 +295,7 @@ $ GOOS=linux make dev
 $ VAULT_BINARY=$(pwd)/bin/vault go test -run 'TestRaft_Configuration_Docker' ./vault/external_tests/raft/raft_binary
 ok      github.com/hashicorp/vault/vault/external_tests/raft/raft_binary        20.960s
 ```
+
+## Related MCP resources
+
+- [OSV Supply Chain Vulnerabilities MCP](https://mcpstamp.com/free-servers/osv-supply-chain-vulnerabilities-mcp/) gives AI coding tools zero-key lookups against open-source package vulnerability advisories.
