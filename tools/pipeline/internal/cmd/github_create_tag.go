@@ -14,11 +14,13 @@ var createGithubTagReq = &github.CreateTagReq{}
 
 func newCreateGithubTagCmd() *cobra.Command {
 	tagCmd := &cobra.Command{
-		Use:   "tag --repo <repo> --tag <tag> --branch <branch>",
-		Short: "Create a tag at the head of a branch",
-		Long: `Create a lightweight tag at the head of a branch if it does not exist.
-If the tag already exists we leave it alone as long as the branch contains its
-commit, even if the branch has moved on since. Otherwise we fail.`,
+		Use:   "tag --repo <repo> --tag <tag> --branch <branch> [--commit <sha>]",
+		Short: "Create a tag on a branch",
+		Long: `Create a lightweight tag on a branch if it doesn't exist. We tag --commit
+when it's set and the head of the branch when it isn't. The commit must be on
+the branch. If the tag already exists we leave it alone as long as the branch
+contains its commit, even if the branch has moved on since. With --commit the
+tag must also be at that commit. Otherwise we fail.`,
 		RunE: runCreateGithubTagCmd,
 		Args: cobra.NoArgs,
 	}
@@ -37,7 +39,11 @@ commit, even if the branch has moved on since. Otherwise we fail.`,
 	)
 	tagCmd.PersistentFlags().StringVar(
 		&createGithubTagReq.Branch, "branch", "",
-		"The branch whose head we tag",
+		"The branch to tag",
+	)
+	tagCmd.PersistentFlags().StringVar(
+		&createGithubTagReq.Commit, "commit", "",
+		"The commit to tag. It must be on --branch. Defaults to the head of --branch",
 	)
 	tagCmd.PersistentFlags().BoolVar(
 		&createGithubTagReq.WriteToGithubOutput, "github-output", false,

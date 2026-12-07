@@ -124,6 +124,17 @@ type CreateBackportAttempt struct {
 	Skipped       bool                   `json:"skipped,omitempty"`
 	SkippedReason string                 `json:"skipped_reason,omitempty"`
 	PullRequest   *libgithub.PullRequest `json:"pull_request,omitempty"`
+
+	// postCreateFailed is set when assigning, requesting review or copying labels
+	// failed after the pull request was opened. Unlike a conflict, which we
+	// handle by opening a draft, these are unexpected and must fail the run.
+	postCreateFailed bool
+}
+
+// pushed reports whether the attempt's branch was pushed. A pull request is only
+// opened after a successful push.
+func (a *CreateBackportAttempt) pushed() bool {
+	return a.PullRequest != nil
 }
 
 // NewCreateBackportReq takes variable options and returns a new
@@ -500,17 +511,21 @@ func (r *CreateBackportReq) Validate(ctx context.Context) error {
 
 // AttemptErrors are any potential errors encountered during our backport attempts
 func (r *CreateBackportRes) AttemptErrors() []error {
+	return r.attemptErrorsWhere(func(a *CreateBackportAttempt) bool { return a.Error != nil })
+}
+
+// attemptErrorsWhere returns the errors, in stable order, of the attempts for which
+// include returns true.
+func (r *CreateBackportRes) attemptErrorsWhere(include func(*CreateBackportAttempt) bool) []error {
 	if r == nil || len(r.Attempts) < 1 {
 		return nil
 	}
 
 	errs := []error{}
 	for _, k := range slices.Sorted(maps.Keys(r.Attempts)) {
-		a := r.Attempts[k]
-		if a.Error == nil {
-			continue
+		if a := r.Attempts[k]; include(a) {
+			errs = append(errs, a.Error)
 		}
-		errs = append(errs, a.Error)
 	}
 
 	return errs
@@ -556,6 +571,22 @@ func (r *CreateBackportRes) Err() error {
 	}
 
 	return errors.Join(r.Error, errors.Join(r.AttemptErrors()...))
+}
+
+// ExitErr is like Err() but ignores attempt errors that still pushed a branch
+// and opened a pull request (e.g. cherry-pick conflicts), which are reported in
+// the comment, label and output instead of failing the run. Failures to assign,
+// request review or copy labels after the pull request was opened still count.
+func (r *CreateBackportRes) ExitErr() error {
+	if r == nil {
+		return fmt.Errorf("uninitialized")
+	}
+
+	failed := r.attemptErrorsWhere(func(a *CreateBackportAttempt) bool {
+		return a.Error != nil && (!a.pushed() || a.postCreateFailed)
+	})
+
+	return errors.Join(r.Error, errors.Join(failed...))
 }
 
 // ToJSON marshals the response to JSON.
@@ -777,7 +808,8 @@ func (r *CreateBackportReq) backportRef(
 		[]string{pr.GetAssignee().GetLogin(), pr.GetMergedBy().GetLogin()},
 	)
 	if err != nil {
-		res.Error = fmt.Errorf("assigning ownership to backport pull request %w", err)
+		res.Error = errors.Join(res.Error, fmt.Errorf("assigning ownership to backport pull request %w", err))
+		res.postCreateFailed = true
 		return res
 	}
 
@@ -792,7 +824,8 @@ func (r *CreateBackportReq) backportRef(
 		backportReviewers(pr, res.PullRequest.GetUser().GetLogin()),
 	)
 	if err != nil {
-		res.Error = fmt.Errorf("requesting review on backport pull request %w", err)
+		res.Error = errors.Join(res.Error, fmt.Errorf("requesting review on backport pull request %w", err))
+		res.postCreateFailed = true
 		return res
 	}
 
@@ -807,7 +840,8 @@ func (r *CreateBackportReq) backportRef(
 		labelsToAdd,
 	)
 	if err != nil {
-		res.Error = fmt.Errorf("adding labels to backport PR: %w", err)
+		res.Error = errors.Join(res.Error, fmt.Errorf("adding labels to backport PR: %w", err))
+		res.postCreateFailed = true
 		return res
 	}
 

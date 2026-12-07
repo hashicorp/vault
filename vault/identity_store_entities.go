@@ -807,11 +807,11 @@ func (i *IdentityStore) handlePathEntityListCommon(ctx context.Context, req *log
 			break
 		}
 		entity := raw.(*identity.Entity)
-		if byID {
-			keys = append(keys, entity.ID)
-		} else {
-			keys = append(keys, entity.Name)
+		key := entity.ID
+		if !byID {
+			key = entity.Name
 		}
+		keys = append(keys, key)
 		entityInfoEntry := map[string]interface{}{
 			"name":             entity.Name,
 			"creation_time":    ptypes.TimestampString(entity.CreationTime),
@@ -849,7 +849,7 @@ func (i *IdentityStore) handlePathEntityListCommon(ctx context.Context, req *log
 			}
 			entityInfoEntry["aliases"] = aliasList
 		}
-		entityInfo[entity.ID] = entityInfoEntry
+		entityInfo[key] = entityInfoEntry
 	}
 
 	return logical.ListResponseWithInfo(keys, entityInfo), nil

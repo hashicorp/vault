@@ -79,6 +79,7 @@ func newGithubCheckGoModDiffCmd() *cobra.Command {
 	// Explicitly exclude individual directives. Can use literal directive values or path style globs.
 	checkGoModCmd.PersistentFlags().StringArrayVar(&checkGithubGoModReq.DiffOpts.ExcludeRequire, "exclude-require", nil, "repeatable glob/literal pattern; skip matching module paths in require directives")
 	checkGoModCmd.PersistentFlags().StringArrayVar(&checkGithubGoModReq.DiffOpts.ExcludeReplace, "exclude-replace", nil, "repeatable glob/literal pattern; skip matching module paths in replace directives (old or new path)")
+	checkGoModCmd.PersistentFlags().StringArrayVar(&checkGithubGoModReq.AllowRequire, "allow-require", nil, "repeatable module-path:a-version:b-version; allow a require drift only when the A and B versions both match. e.g. github.com/hashicorp/vault-plugin-secrets-azure:v0.23.0:v0.25.0")
 
 	return checkGoModCmd
 }

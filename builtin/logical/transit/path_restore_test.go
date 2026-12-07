@@ -5,10 +5,13 @@ package transit
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/hashicorp/vault/helper/testhelpers"
+	"github.com/hashicorp/vault/sdk/helper/keysutil"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/require"
 )
@@ -269,6 +272,152 @@ func TestTransit_Restore(t *testing.T) {
 					t.Fatalf("resp: %#v\nerr: %v", resp, err)
 				}
 			}
+		})
+	}
+}
+
+// TestTransit_RestoreInvalidEmbeddedFields verifies that a backup with invalid
+// embedded fields is rejected by the restore endpoint and leaves existing keys
+// intact.
+func TestTransit_RestoreInvalidEmbeddedFields(t *testing.T) {
+	t.Parallel()
+
+	b, s, _ := createBackendWithObservationRecorder(t)
+	ctx := context.Background()
+
+	existingKeyName := testhelpers.RandomWithPrefix("existing-key")
+	sourceKeyName := testhelpers.RandomWithPrefix("source-key")
+
+	// Create the existing key and encrypt data with it so we can verify it
+	// is not overwritten.
+	resp, err := b.HandleRequest(ctx, &logical.Request{
+		Path:      "keys/" + existingKeyName,
+		Operation: logical.UpdateOperation,
+		Storage:   s,
+		Data:      map[string]interface{}{"type": "aes256-gcm96"},
+	})
+	require.NoError(t, err)
+	require.False(t, resp != nil && resp.IsError(), "creating existing key: %v", resp)
+
+	// Create and configure the source key to allow plaintext backup.
+	resp, err = b.HandleRequest(ctx, &logical.Request{
+		Path:      "keys/" + sourceKeyName,
+		Operation: logical.UpdateOperation,
+		Storage:   s,
+		Data:      map[string]interface{}{"type": "aes256-gcm96", "exportable": true},
+	})
+	require.NoError(t, err)
+	require.False(t, resp != nil && resp.IsError(), "creating source key: %v", resp)
+
+	resp, err = b.HandleRequest(ctx, &logical.Request{
+		Path:      "keys/" + sourceKeyName + "/config",
+		Operation: logical.UpdateOperation,
+		Storage:   s,
+		Data:      map[string]interface{}{"allow_plaintext_backup": true},
+	})
+	require.NoError(t, err)
+	require.False(t, resp != nil && resp.IsError(), "configuring source key: %v", resp)
+
+	// Take a backup of the source key.
+	backupResp, err := b.HandleRequest(ctx, &logical.Request{
+		Path:      "backup/" + sourceKeyName,
+		Operation: logical.ReadOperation,
+		Storage:   s,
+	})
+	require.NoError(t, err)
+	require.False(t, backupResp != nil && backupResp.IsError(), "backing up source key: %v", backupResp)
+	backupBytes, err := base64.StdEncoding.DecodeString(backupResp.Data["backup"].(string))
+	require.NoError(t, err)
+
+	newKeyName := testhelpers.RandomWithPrefix("new-key")
+
+	testCases := []struct {
+		name           string
+		modifyKeyData  func(*keysutil.KeyData)
+		expectedErrMsg string // empty means the restore should succeed
+	}{
+		{
+			name: "valid canonical name",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.Name = newKeyName
+			},
+		},
+		{
+			name: "empty name",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.Name = ""
+			},
+			expectedErrMsg: "invalid key name",
+		},
+		{
+			name: "slash-prefixed name",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.Name = "/" + existingKeyName
+			},
+			expectedErrMsg: "invalid key name",
+		},
+		{
+			name: "path traversal name",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.Name = "x/../" + existingKeyName
+			},
+			expectedErrMsg: "invalid key name",
+		},
+		{
+			name: "dot-dot name with storage prefix",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.Name = ".."
+				kd.Policy.StoragePrefix = "policy/" + existingKeyName
+			},
+			expectedErrMsg: "unsupported storage prefix",
+		},
+		{
+			name: "dot name",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.Name = "."
+			},
+			expectedErrMsg: "invalid key name",
+		},
+		{
+			name: "non-empty storage prefix",
+			modifyKeyData: func(kd *keysutil.KeyData) {
+				kd.Policy.StoragePrefix = "policy/" + existingKeyName
+			},
+			expectedErrMsg: "unsupported storage prefix",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var keyData keysutil.KeyData
+			require.NoError(t, json.Unmarshal(backupBytes, &keyData))
+			tc.modifyKeyData(&keyData)
+			modifiedBytes, err := json.Marshal(keyData)
+			require.NoError(t, err)
+			modifiedB64 := base64.StdEncoding.EncodeToString(modifiedBytes)
+
+			resp, err = b.HandleRequest(ctx, &logical.Request{
+				Path:      "restore",
+				Operation: logical.UpdateOperation,
+				Storage:   s,
+				Data:      map[string]interface{}{"backup": modifiedB64},
+			})
+
+			if tc.expectedErrMsg != "" {
+				require.Error(t, err, "restore should have been rejected for case: %s", tc.name)
+				require.Contains(t, err.Error(), tc.expectedErrMsg)
+			} else {
+				require.NoError(t, err)
+				require.False(t, resp != nil && resp.IsError(), "restore failed for case: %s: %v", tc.name, resp)
+			}
+
+			// Confirm the existing key is intact by reading its metadata
+			// directly from storage. The name field must still match the
+			// original key name; an overwrite would leave a different name.
+			p, err := keysutil.LoadPolicy(ctx, s, "policy/"+existingKeyName)
+			require.NoError(t, err)
+			require.NotNil(t, p, "existing key not found in storage")
+			require.Equal(t, existingKeyName, p.Name, "existing key name must be unchanged")
 		})
 	}
 }

@@ -1,5 +1,5 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
@@ -110,6 +110,89 @@ module('Acceptance | /access/identity/entities', function (hooks) {
       .hasText('Edit entity Create alias Disable entity Delete entity', 'all actions render for entities');
     await click(`${GENERAL.listItem(name)} ${GENERAL.menuItem('delete')}`);
     await click(GENERAL.confirmButton);
+  });
+
+  test('it tracks when an entity is edited from the list', async function (assert) {
+    this.server.get('/identity/entity/id', () => ({
+      data: {
+        key_info: { test: { name: 'foo' } },
+        keys: ['test'],
+      },
+    }));
+    this.server.get('/identity/entity/id/test', () => ({ data: { id: 'test', name: 'foo' } }));
+
+    await visit('/vault/access/identity/entities');
+    await click(`${GENERAL.listItem('foo')} ${GENERAL.menuTrigger}`);
+    await click(`${GENERAL.listItem('foo')} ${GENERAL.menuItem('edit')}`);
+
+    assert.strictEqual(
+      currentURL(),
+      '/vault/access/identity/entities/edit/test?from=list',
+      'the edit URL records that navigation started from the list'
+    );
+    assert.dom(GENERAL.submitButton).exists('the entity edit form is displayed');
+
+    await visit('/vault/access/identity/entities/test/details');
+    await click('[data-test-entity-edit-link]');
+
+    assert.strictEqual(
+      currentURL(),
+      '/vault/access/identity/entities/edit/test',
+      'editing from the details page does not retain the list entry point'
+    );
+    assert.dom(GENERAL.submitButton).exists('the entity edit form is displayed');
+  });
+
+  test('canceling an entity edit returns to the list or details based on the entry point', async function (assert) {
+    this.server.get('/identity/entity/id', () => ({
+      data: {
+        key_info: { test: { name: 'foo' } },
+        keys: ['test'],
+      },
+    }));
+    this.server.get('/identity/entity/id/test', () => ({ data: { id: 'test', name: 'foo' } }));
+
+    await visit('/vault/access/identity/entities');
+    await click(`${GENERAL.listItem('foo')} ${GENERAL.menuTrigger}`);
+    await click(`${GENERAL.listItem('foo')} ${GENERAL.menuItem('edit')}`);
+    await click('[data-test-cancel-link]');
+
+    assert.strictEqual(
+      currentURL(),
+      '/vault/access/identity/entities',
+      'cancel returns to the entities list'
+    );
+    assert.dom(GENERAL.button('entity foo')).exists('the entity is visible in the list');
+
+    await visit('/vault/access/identity/entities/test/details');
+    await click('[data-test-entity-edit-link]');
+    await click('[data-test-cancel-link]');
+
+    assert.strictEqual(
+      currentURL(),
+      '/vault/access/identity/entities/test/details',
+      'cancel returns to entity details when editing from details'
+    );
+    assert.dom('[data-test-entity-edit-link]').exists('the entity details page is displayed');
+  });
+
+  test('canceling a directly opened entity edit defaults to details', async function (assert) {
+    this.server.get('/identity/entity/id/test', () => ({ data: { id: 'test', name: 'foo' } }));
+
+    await visit('/vault/access/identity/entities/edit/test');
+    await click('[data-test-cancel-link]');
+
+    assert.strictEqual(currentURL(), '/vault/access/identity/entities/test/details', 'cancel opens details');
+    assert.dom('[data-test-entity-edit-link]').exists('the entity details page is displayed');
+
+    await visit('/vault/access/identity/entities/edit/test?from=unknown');
+    await click('[data-test-cancel-link]');
+
+    assert.strictEqual(
+      currentURL(),
+      '/vault/access/identity/entities/test/details',
+      'an unrecognized entry point also returns to details'
+    );
   });
 
   test('it lists a deleted policy that is still attached to an entity', async function (assert) {
