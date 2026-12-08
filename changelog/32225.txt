@@ -1,0 +1,3 @@
+```release-note:bug
+core: Fix billing metrics collection holding the mounts read lock for the entire run, which could block mount changes and all mount reads on large clusters.
+```
