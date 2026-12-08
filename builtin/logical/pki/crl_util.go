@@ -1824,29 +1824,9 @@ func buildAnyCRLsWithCerts(
 	// root deletion behavior, but using soft issuer deletes. If there is an
 	// alternate, equivalent issuer however, we'll keep updating the shared
 	// CRL; all equivalent issuers must have their CRLs disabled.
-	for mapIssuerId := range internalCRLConfig.IssuerIDCRLMap {
-		stillHaveIssuer := false
-		for _, listedIssuerId := range issuers {
-			if mapIssuerId == listedIssuerId {
-				stillHaveIssuer = true
-				break
-			}
-		}
-
-		if !stillHaveIssuer {
-			delete(internalCRLConfig.IssuerIDCRLMap, mapIssuerId)
-		}
-	}
+	referencedCRLs := internalCRLConfig.PruneIssuerReferences(issuers)
 	for crlId := range internalCRLConfig.CRLNumberMap {
-		stillHaveIssuerForID := false
-		for _, remainingCRL := range internalCRLConfig.IssuerIDCRLMap {
-			if remainingCRL == crlId {
-				stillHaveIssuerForID = true
-				break
-			}
-		}
-
-		if !stillHaveIssuerForID {
+		if _, referenced := referencedCRLs[crlId]; !referenced {
 			if err := sc.Storage.Delete(sc.Context, issuing.PathCrls+crlId.String()); err != nil {
 				return nil, fmt.Errorf("error building CRLs: unable to clean up deleted issuers' CRL: %w", err)
 			}
