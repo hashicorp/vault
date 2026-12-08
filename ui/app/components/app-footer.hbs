@@ -5,7 +5,6 @@
 
 <Hds::AppFooter class="has-margin-top-auto" data-test-app-footer as |AF|>
   <AF.Link @href={{changelog-url-for this.version.version}} data-test-footer-version>
-    Vault
     {{this.version.version}}
   </AF.Link>
   {{#if this.version.isCommunity}}
@@ -16,5 +15,10 @@
   <AF.Link @href={{doc-link "/vault"}} data-test-footer-documentation-link>
     Documentation
   </AF.Link>
+  {{#if this.permissions.isRoot}}
+    <AF.Link @href="https://www.ibm.com/mysupport/s/?language=en_US" data-test-footer-support-link>
+      Support
+    </AF.Link>
+  {{/if}}
   <AF.LegalLinks />
 </Hds::AppFooter>
