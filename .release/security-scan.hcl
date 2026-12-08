@@ -14,15 +14,6 @@ binary {
         // https://pkg.go.dev/vuln/GO-2026-5932
         "GO-2026-5932",
 
-        // GO-2026-5298 appears to be a false positive as the associated
-        // Github Security Advisory shows that v0.6.1 contains the fix.
-        // The issue has been reported but the advisory has not been updated
-        // yet.
-        // https://pkg.go.dev/vuln/GO-2026-5298
-        // https://github.com/google/go-attestation/security/advisories/GHSA-9r4w-jg96-92mv
-        // https://github.com/golang/vulndb/issues/5795
-        "GO-2026-5298",
-
         // https://github.com/advisories/GHSA-qqj6-54q6-cxv6
         // https://pkg.go.dev/vuln/GO-2026-6665
         // gosnowflake v1 does not currently have patch for the issue, nor is
@@ -58,15 +49,6 @@ container {
         // golang.org/x/crypto/openpgp, which is not in use in the project.
         // https://pkg.go.dev/vuln/GO-2026-5932
         "GO-2026-5932",
-
-        // GO-2026-5298 appears to be a false positive as the associated
-        // Github Security Advisory shows that v0.6.1 contains the fix.
-        // The issue has been reported but the advisory has not been updated
-        // yet.
-        // https://pkg.go.dev/vuln/GO-2026-5298
-        // https://github.com/google/go-attestation/security/advisories/GHSA-9r4w-jg96-92mv
-        // https://github.com/golang/vulndb/issues/5795
-        "GO-2026-5298",
 
         // https://github.com/advisories/GHSA-qqj6-54q6-cxv6
         // https://pkg.go.dev/vuln/GO-2026-6665
