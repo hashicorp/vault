@@ -187,6 +187,7 @@ func TestSysConfigState_Sanitized(t *testing.T) {
 				"allow_audit_log_prefixing":      false,
 				"enable_unauthenticated_access":  nil,
 				"deny_slash_in_templated_paths":  false,
+				"disable_billing_metrics":        false,
 			}
 
 			if tc.expectedHAStorageOutput != nil {

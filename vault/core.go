@@ -728,6 +728,9 @@ type Core struct {
 
 	billingConfig billing.BillingConfig
 
+	// disableBillingMetrics disables Consumption Billing metrics collection
+	disableBillingMetrics bool
+
 	// activeTime is set on active nodes indicating the time at which this node
 	// became active.
 	activeTime time.Time
@@ -1059,6 +1062,10 @@ type CoreConfig struct {
 	// When false (default), "/" is allowed
 	DenySlashInTemplatedPolicyPaths bool
 
+	// DisableBillingMetrics controls whether Consumption Billing metrics are collected
+	// Disabling Consumption Billing metrics is only allowed in Vault Community Edition
+	DisableBillingMetrics bool
+
 	// Synctest should be true when running within a synctest.Test bubble.
 	Synctest bool
 }
@@ -1232,6 +1239,7 @@ func CreateCore(conf *CoreConfig) (*Core, error) {
 		clusterHeartbeatInterval:        clusterHeartbeatInterval,
 		activityLogConfig:               conf.ActivityLogConfig,
 		billingConfig:                   conf.BillingConfig,
+		disableBillingMetrics:           conf.DisableBillingMetrics,
 		keyRotateGracePeriod:            new(int64),
 		numExpirationWorkers:            conf.NumExpirationWorkers,
 		raftFollowerStates:              raft.NewFollowerStates(),

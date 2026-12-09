@@ -251,6 +251,7 @@ func TestCoreWithSealAndUINoCleanup(t testing.TB, opts *CoreConfig) *Core {
 	conf.AdministrativeNamespacePath = opts.AdministrativeNamespacePath
 	conf.OperatorNamespacePath = opts.OperatorNamespacePath
 	conf.ImpreciseLeaseRoleTracking = opts.ImpreciseLeaseRoleTracking
+	conf.DisableBillingMetrics = opts.DisableBillingMetrics
 
 	if opts.Logger != nil {
 		conf.Logger = opts.Logger
