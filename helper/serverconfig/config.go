@@ -139,6 +139,9 @@ type Config struct {
 
 	DenySlashInTemplatedPaths bool        `hcl:"deny_slash_in_templated_paths"`
 	UISettings                *UISettings `hcl:"-"`
+
+	DisableBillingMetrics    bool        `hcl:"-"`
+	DisableBillingMetricsRaw interface{} `hcl:"disable_billing_metrics"`
 }
 
 const (
@@ -584,6 +587,11 @@ func (c *Config) Merge(c2 *Config) *Config {
 		result.DenySlashInTemplatedPaths = c2.DenySlashInTemplatedPaths
 	}
 
+	result.DisableBillingMetrics = c.DisableBillingMetrics
+	if c2.DisableBillingMetrics {
+		result.DisableBillingMetrics = c2.DisableBillingMetrics
+	}
+
 	return result
 }
 
@@ -847,6 +855,12 @@ func ParseConfig(d, source string) (*Config, error) {
 
 	if result.EnableResponseHeaderRaftNodeIDRaw != nil {
 		if result.EnableResponseHeaderRaftNodeID, err = parseutil.ParseBool(result.EnableResponseHeaderRaftNodeIDRaw); err != nil {
+			return nil, err
+		}
+	}
+
+	if result.DisableBillingMetricsRaw != nil {
+		if result.DisableBillingMetrics, err = parseutil.ParseBool(result.DisableBillingMetricsRaw); err != nil {
 			return nil, err
 		}
 	}
@@ -1489,6 +1503,8 @@ func (c *Config) Sanitized() map[string]interface{} {
 		"post_unseal_trace_directory": c.PostUnsealTraceDir,
 
 		"deny_slash_in_templated_paths": c.DenySlashInTemplatedPaths,
+
+		"disable_billing_metrics": c.DisableBillingMetrics,
 	}
 	for k, v := range sharedResult {
 		result[k] = v

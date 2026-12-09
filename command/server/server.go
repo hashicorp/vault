@@ -3003,6 +3003,7 @@ func createCoreConfig(c *ServerCommand, config *server.Config, backend physical.
 		ReportingScanDirectory:          config.ReportingScanDirectory,
 		EnableUnauthenticatedAccess:     config.EnableUnauthenticatedAccess,
 		DenySlashInTemplatedPolicyPaths: config.DenySlashInTemplatedPaths,
+		DisableBillingMetrics:           config.DisableBillingMetrics,
 	}
 
 	if c.flagDev {

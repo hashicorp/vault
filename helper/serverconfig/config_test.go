@@ -538,3 +538,28 @@ func TestDisableGoroutineTraceDump(t *testing.T) {
 		require.Equal(t, true, sanitized["disable_goroutine_trace_dump"])
 	})
 }
+
+func TestParseConfig_DisableBillingMetrics(t *testing.T) {
+	cases := map[string]struct {
+		hcl     string
+		want    bool
+		wantErr bool
+	}{
+		"unset":   {hcl: ``, want: false},
+		"true":    {hcl: `disable_billing_metrics = true`, want: true},
+		"string":  {hcl: `disable_billing_metrics = "true"`, want: true},
+		"false":   {hcl: `disable_billing_metrics = false`, want: false},
+		"invalid": {hcl: `disable_billing_metrics = "nope"`, wantErr: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseConfig(tc.hcl, "")
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.DisableBillingMetrics)
+		})
+	}
+}
