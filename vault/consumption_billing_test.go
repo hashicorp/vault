@@ -114,21 +114,26 @@ var secretEngineBackends = map[string]struct {
 	},
 }
 
-// TestConsumptionBillingMetricsWorker tests that we correctly update the consumption metrics at
-// regular intervals
-func TestConsumptionBillingMetricsWorker(t *testing.T) {
+const (
+	testBillingCadence = 5 * time.Second
+)
+
+func setupBillingWorkerTest(t *testing.T, disableBilling bool) (*Core, string) {
+	t.Helper()
+
 	coreConfig := &CoreConfig{
 		LogicalBackends: roleLogicalBackends,
 		BillingConfig: billing.BillingConfig{
-			MetricsUpdateCadence: 5 * time.Second,
+			MetricsUpdateCadence: testBillingCadence,
 		},
+		DisableBillingMetrics: disableBilling,
 	}
+	ctx := namespace.RootContext(context.Background())
 	core, _, root := TestCoreUnsealedWithConfig(t, coreConfig)
 	for mount := range roleLogicalBackends {
 		req := logical.TestRequest(t, logical.CreateOperation, fmt.Sprintf("sys/mounts/%v", mount))
 		req.Data["type"] = mount
 		req.ClientToken = root
-		ctx := namespace.RootContext(context.Background())
 
 		resp, err := core.HandleRequest(ctx, req)
 		require.NoError(t, err)
@@ -138,28 +143,49 @@ func TestConsumptionBillingMetricsWorker(t *testing.T) {
 	for _, tc := range secretEngineBackends {
 		addRoleToStorage(t, core, tc.mount, tc.key, 5)
 	}
-	timer := time.NewTimer(5 * time.Second)
+	return core, root
+}
 
-	_ = <-timer.C
-	// Check that the billing metrics have been updated
-	counts, err := core.GetStoredHWMRoleCounts(context.Background(), billing.ReplicatedPrefix, time.Now())
+func getStoredRoleCounts(t *testing.T, c *Core) *RoleCounts {
+	t.Helper()
+	counts, err := c.GetStoredHWMRoleCounts(context.Background(), billing.ReplicatedPrefix, time.Now())
 	require.NoError(t, err)
+	return counts
+}
 
-	verifyExpectedRoleCounts(t, counts, 5)
+// TestConsumptionBillingMetricsWorker tests that we correctly update the consumption metrics at
+// regular intervals
+func TestConsumptionBillingMetricsWorker(t *testing.T) {
+	core, _ := setupBillingWorkerTest(t, false)
+
+	time.Sleep(testBillingCadence)
+
+	// Check that the billing metrics have been updated
+	verifyExpectedRoleCounts(t, getStoredRoleCounts(t, core), 5)
 
 	for _, tc := range secretEngineBackends {
 		deleteAllRolesFromStorage(t, core, tc.mount, tc.key)
 		addRoleToStorage(t, core, tc.mount, tc.key, 3)
 	}
 
-	timer.Reset(5 * time.Second)
-
-	_ = <-timer.C
+	time.Sleep(testBillingCadence)
 	// Check that the billing metrics have been updated
-	counts, err = core.GetStoredHWMRoleCounts(context.Background(), billing.ReplicatedPrefix, time.Now())
-	require.NoError(t, err)
+	verifyExpectedRoleCounts(t, getStoredRoleCounts(t, core), 5)
+}
 
-	verifyExpectedRoleCounts(t, counts, 5)
+func TestConsumptionBillingMetricsWorkerDisabled(t *testing.T) {
+	core, root := setupBillingWorkerTest(t, true)
+	time.Sleep(testBillingCadence + time.Second)
+
+	// Wait an extra second, nothing should get collected by the following call
+	verifyExpectedRoleCounts(t, getStoredRoleCounts(t, core), 0)
+
+	// Billing endpoints must still work with the worker skipped
+	req := logical.TestRequest(t, logical.ReadOperation, "sys/billing/overview")
+	req.ClientToken = root
+	resp, err := core.HandleRequest(namespace.RootContext(context.Background()), req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
 }
 
 // TestHandleEndOfMonthMetrics tests that HandleEndOfMonth cleans up

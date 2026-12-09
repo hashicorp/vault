@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hashicorp/vault/helper/constants"
 	"github.com/hashicorp/vault/internalshared/timeutil"
 	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/logical"
@@ -81,6 +82,15 @@ func (c *Core) setupConsumptionBilling(ctx context.Context) error {
 		c.consumptionBilling.Logger.Error("system barrier view is not initialized, consumption billing view is not initialized")
 	}
 	c.consumptionBillingLock.Unlock()
+
+	if c.disableBillingMetrics {
+		if !constants.IsEnterprise {
+			c.consumptionBilling.Logger.Info("consumption billing metrics collection is disabled")
+			return nil
+		} else {
+			c.consumptionBilling.Logger.Warn("disable_billing_metrics is only supported on Vault Community Edition, ignoring")
+		}
+	}
 
 	c.postUnsealFuncs = append(c.postUnsealFuncs, func() {
 		c.consumptionBillingMetricsWorker(ctx)
