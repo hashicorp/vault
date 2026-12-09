@@ -68,7 +68,13 @@ type ClearableView interface {
 
 // ScanView is used to scan all the keys in a view iteratively
 func ScanView(ctx context.Context, view ClearableView, cb func(path string)) error {
-	frontier := []string{""}
+	return scanViewWithPrefix(ctx, view, "", cb)
+}
+
+func scanViewWithPrefix(ctx context.Context, view ClearableView, prefix string, cb func(path string)) error {
+	// A prefix may end partway through a key, so start at its last complete
+	// directory rather than passing the partial key to List.
+	frontier := []string{prefix[:strings.LastIndex(prefix, "/")+1]}
 	for len(frontier) > 0 {
 		n := len(frontier)
 		current := frontier[n-1]
@@ -88,8 +94,10 @@ func ScanView(ctx context.Context, view ClearableView, cb func(path string)) err
 			}
 			fullPath := current + c
 			if strings.HasSuffix(c, "/") {
-				frontier = append(frontier, fullPath)
-			} else {
+				if strings.HasPrefix(fullPath, prefix) || strings.HasPrefix(prefix, fullPath) {
+					frontier = append(frontier, fullPath)
+				}
+			} else if strings.HasPrefix(fullPath, prefix) {
 				cb(fullPath)
 			}
 		}
@@ -141,13 +149,10 @@ func CollectKeysWithPrefix(ctx context.Context, view ClearableView, prefix strin
 	var keys []string
 
 	cb := func(path string) {
-		if strings.HasPrefix(path, prefix) {
-			keys = append(keys, path)
-		}
+		keys = append(keys, path)
 	}
 
-	// Scan for all the keys
-	if err := ScanView(ctx, view, cb); err != nil {
+	if err := scanViewWithPrefix(ctx, view, prefix, cb); err != nil {
 		return nil, err
 	}
 	return keys, nil

@@ -5753,6 +5753,56 @@ func TestHandlePoliciesPasswordList(t *testing.T) {
 	}
 }
 
+type passwordPolicyListStorage struct {
+	logical.Storage
+	listed []string
+}
+
+func (s *passwordPolicyListStorage) List(ctx context.Context, prefix string) ([]string, error) {
+	s.listed = append(s.listed, prefix)
+	if !strings.HasPrefix(prefix, "password_policy/") {
+		return nil, fmt.Errorf("unexpected list outside password policies: %q", prefix)
+	}
+	return s.Storage.List(ctx, prefix)
+}
+
+func TestHandlePoliciesPasswordListScopedStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		policies []string
+		lists    []string
+	}{
+		{"empty", nil, []string{"password_policy/"}},
+		{"flat", []string{"plain"}, []string{"password_policy/"}},
+		{"nested", []string{"plain", "team/", "team/nested"}, []string{"password_policy/", "password_policy/team/"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := &passwordPolicyListStorage{Storage: &logical.InmemStorage{}}
+			for _, name := range tc.policies {
+				if err := s.Put(ctx, &logical.StorageEntry{Key: getPasswordPolicyKey(name)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < 100; i++ {
+				if err := s.Put(ctx, &logical.StorageEntry{Key: fmt.Sprintf("expire/id/auth/mount%d/lease", i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response, err := (&SystemBackend{}).handlePoliciesPasswordList(ctx, &logical.Request{Storage: s}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(response, logical.ListResponse(tc.policies)) {
+				t.Fatalf("got %#v, want %#v", response, logical.ListResponse(tc.policies))
+			}
+			if !reflect.DeepEqual(s.listed, tc.lists) {
+				t.Fatalf("listed %v, want %v", s.listed, tc.lists)
+			}
+		})
+	}
+}
+
 func TestHandlePoliciesPasswordGenerate(t *testing.T) {
 	t.Run("errors", func(t *testing.T) {
 		type testCase struct {
