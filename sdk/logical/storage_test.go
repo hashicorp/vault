@@ -269,3 +269,38 @@ func TestCollectKeysWithPrefixCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectKeysWithPrefixStorageViewCompatibility(t *testing.T) {
+	for _, prefix := range []string{"missing../", "password_policy/missing../", "password_policy/../"} {
+		t.Run(prefix, func(t *testing.T) {
+			view := NewStorageView(&InmemStorage{}, "root/")
+			if err := view.Put(context.Background(), &StorageEntry{Key: "password_policy/plain"}); err != nil {
+				t.Fatal(err)
+			}
+			keys, err := CollectKeysWithPrefix(context.Background(), view, prefix)
+			if err != nil || len(keys) != 0 {
+				t.Fatalf("nonmatching raw prefix returned keys=%v error=%v", keys, err)
+			}
+		})
+	}
+}
+
+func TestCollectKeysWithPrefixCancellationEmptyResult(t *testing.T) {
+	for _, populated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unrelated storage populated %t", populated), func(t *testing.T) {
+			s := &prefixRecordingStorage{InmemStorage: &InmemStorage{}}
+			if populated {
+				if err := s.Put(context.Background(), &StorageEntry{Key: "expire/id/lease"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s.onList = func(string) { cancel() }
+			keys, err := CollectKeysWithPrefix(ctx, s, "password_policy/")
+			if !errors.Is(err, context.Canceled) || keys != nil {
+				t.Fatalf("cancellation during empty list returned keys=%v error=%v", keys, err)
+			}
+		})
+	}
+}
