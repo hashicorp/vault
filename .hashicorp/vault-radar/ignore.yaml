@@ -1,0 +1,8 @@
+# Copyright (c) HashiCorp, Inc.
+# SPDX-License-Identifier: BUSL-1.1
+
+# Public, expired, self-signed X.509 certificates used as PKI test fixtures.
+# They are not secrets.
+- paths:
+    - builtin/logical/pki/test-fixtures/root-new-bundle.pem
+    - builtin/logical/pki/test-fixtures/rsa-pss-oid-cert.pem
