@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -732,8 +732,11 @@ func (b *LoginMFABackend) handleMFALoginValidate(ctx context.Context, req *logic
 	}
 
 	entity, err := b.Core.fetchEntity(cachedResponseAuth.CachedAuth.EntityID, true)
-	if err != nil || entity == nil {
+	if err != nil {
 		return nil, fmt.Errorf("MFA validation failed. entity not found: %v", err)
+	}
+	if entity == nil || entity.Disabled {
+		return logical.ErrorResponse(logical.ErrPermissionDenied.Error()), logical.ErrPermissionDenied
 	}
 
 	// finding the MFAEnforcement config that matches our ns. ns could be root as well
