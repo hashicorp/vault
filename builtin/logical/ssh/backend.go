@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/helper/errutil"
+	"github.com/hashicorp/vault/sdk/helper/locksutil"
 	"github.com/hashicorp/vault/sdk/helper/salt"
 	"github.com/hashicorp/vault/sdk/logical"
 )
@@ -23,6 +24,7 @@ type backend struct {
 	saltMutex             sync.RWMutex
 	backendUUID           string
 	sshCertificateCounter logical.CertificateCounter
+	otpLocks              []*locksutil.LockEntry
 }
 
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
@@ -39,6 +41,7 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 func Backend(conf *logical.BackendConfig) (*backend, error) {
 	var b backend
 	b.view = conf.StorageView
+	b.otpLocks = locksutil.CreateLocks()
 	b.Backend = &framework.Backend{
 		Help: strings.TrimSpace(backendHelp),
 
