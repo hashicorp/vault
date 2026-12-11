@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -1328,11 +1328,11 @@ func valueInAllowedParameterList(v interface{}, list []interface{}, useLegacyMat
 		return false
 	}
 
-	if vSlice, ok := v.([]interface{}); ok {
+	if vSlice, ok := v.([]interface{}); ok && len(vSlice) > 0 {
 		// when not running in legacy mode, we run a relaxed check for slices that verifies if all
 		// elements in the slice exist in the allowed list, as opposed to checking if the allowed
 		// list contains a single element that matches the entire slice (but this whole-slice match
-		// is still supported)
+		// is still supported). An empty slice is excluded so that it isn't automatically accepted.
 		for _, v := range vSlice {
 			if !valueInParameterList(v, list) {
 				return false
@@ -1344,7 +1344,9 @@ func valueInAllowedParameterList(v interface{}, list []interface{}, useLegacyMat
 		// At this point we don't know if the field is of framework.TypeCommaStringSlice, but we assume it is
 		// because failing to match a value because of it being in a comma-separated string is way more likely
 		// and worse than accidentally matching a substring of a string value.
-		if vSlice, err := parseutil.ParseCommaStringSlice(vString); err == nil {
+		// Additionally, an empty or separator only string ends up being parsed as zero elements and should not be automatically
+		// accepted by the allowed list check (unless the allowlist contains an explicit empty string) which is why we check length.
+		if vSlice, err := parseutil.ParseCommaStringSlice(vString); err == nil && len(vSlice) > 0 {
 			for _, v := range vSlice {
 				if !valueInParameterList(v, list) {
 					return false
