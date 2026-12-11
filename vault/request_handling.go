@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -561,6 +561,18 @@ func (c *Core) existenceCheck(ctx context.Context, req *logical.Request) (*logic
 	return &existenceCheckOp, nil
 }
 
+func removeAuthorizationBearerHeaders(headers map[string][]string) {
+	if values, ok := headers["Authorization"]; ok {
+		filtered := make([]string, 0, len(values))
+		for _, value := range values {
+			if !strings.HasPrefix(value, "Bearer ") {
+				filtered = append(filtered, value)
+			}
+		}
+		headers["Authorization"] = filtered
+	}
+}
+
 // CheckToken returns information about the state of authentication for a request.
 // The unauth flag should be set true for "login" requests; these are requests to
 // logical.Paths.Unauthenticated endpoints that are not deleted auth requests,
@@ -638,16 +650,7 @@ func (c *Core) CheckToken(ctx context.Context, req *logical.Request, unauth bool
 	case req.ClientTokenSource == logical.ClientTokenFromVaultHeader:
 		delete(req.Headers, consts.AuthHeaderName)
 	case req.ClientTokenSource == logical.ClientTokenFromAuthzHeader && (!unauth || te != nil):
-		if headers, ok := req.Headers["Authorization"]; ok {
-			retHeaders := make([]string, 0, len(headers))
-			for _, v := range headers {
-				if strings.HasPrefix(v, "Bearer ") {
-					continue
-				}
-				retHeaders = append(retHeaders, v)
-			}
-			req.Headers["Authorization"] = retHeaders
-		}
+		removeAuthorizationBearerHeaders(req.Headers)
 	}
 
 	// When we receive a write of either type, rather than require clients to
