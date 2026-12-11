@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/go-secure-stdlib/strutil"
 	"github.com/hashicorp/vault/helper/identity"
 	"github.com/hashicorp/vault/internalshared/namespace"
+	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/helper/policyutil"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault/observations"
@@ -757,6 +758,7 @@ CHECK:
 		}
 
 		useLegacyMatching := os.Getenv("VAULT_LEGACY_EXACT_MATCHING_ON_LIST") != ""
+		policyMapRequest := isGitHubPolicyMapRequest(ns, req)
 
 		if len(permissions.DeniedParameters) > 0 {
 			// Check if all parameters have been denied
@@ -767,9 +769,9 @@ CHECK:
 			for parameter, value := range req.Data {
 				// Check if parameter has been explicitly denied
 				if valueSlice, ok := permissions.DeniedParameters[strings.ToLower(parameter)]; ok {
-					canonicalizedValue := canonicalizePolicyParameterValue(parameter, value)
-					canonicalizedPatterns := canonicalizePolicyParameterPatterns(parameter, valueSlice)
-					_, policyBearing := policyBearingParameters[strings.ToLower(parameter)]
+					policyBearing := isPolicyBearingParameter(parameter, policyMapRequest)
+					canonicalizedValue := canonicalizePolicyParameterValue(policyBearing, value)
+					canonicalizedPatterns := canonicalizePolicyParameterPatterns(policyBearing, valueSlice)
 					if valueInDeniedParameterList(canonicalizedValue, canonicalizedPatterns, useLegacyMatching, policyBearing) {
 						return
 					}
@@ -797,8 +799,9 @@ CHECK:
 			}
 
 			if ok {
-				canonicalizedValue := canonicalizePolicyParameterValue(parameter, value)
-				canonicalizedPatterns := canonicalizePolicyParameterPatterns(parameter, valueSlice)
+				policyBearing := isPolicyBearingParameter(parameter, policyMapRequest)
+				canonicalizedValue := canonicalizePolicyParameterValue(policyBearing, value)
+				canonicalizedPatterns := canonicalizePolicyParameterPatterns(policyBearing, valueSlice)
 				if !valueInAllowedParameterList(canonicalizedValue, canonicalizedPatterns, useLegacyMatching) {
 					return
 				}
@@ -1227,13 +1230,49 @@ var policyBearingParameters = map[string]struct{}{
 	"unregistered_user_policies": {},
 }
 
+// githubPolicyMapPrefixes are the mount-relative paths of the GitHub auth
+// method's policy maps. Their "value" field holds a comma-separated policy
+// list, which login canonicalizes.
+var githubPolicyMapPrefixes = []string{"map/teams/", "map/users/"}
+
+// isGitHubPolicyMapRequest reports whether req targets a GitHub policy map on a
+// builtin GitHub auth mount. "value" is too generic a name to treat as a policy
+// list on every path, so it is only policy-bearing here. Mount details come
+// from the request, so this is false when they are unset.
+func isGitHubPolicyMapRequest(ns *namespace.Namespace, req *logical.Request) bool {
+	if req.MountType != "github" ||
+		req.MountClass() != consts.PluginTypeCredential.String() ||
+		req.MountIsExternalPlugin() ||
+		req.MountPoint == "" {
+		return false
+	}
+
+	relPath, ok := strings.CutPrefix(ns.Path+req.Path, req.MountPoint)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(githubPolicyMapPrefixes, func(prefix string) bool {
+		return strings.HasPrefix(relPath, prefix)
+	})
+}
+
+// isPolicyBearingParameter reports whether the values of parameter are policy
+// names. policyMapRequest is the result of isGitHubPolicyMapRequest.
+func isPolicyBearingParameter(parameter string, policyMapRequest bool) bool {
+	parameter = strings.ToLower(parameter)
+	if _, ok := policyBearingParameters[parameter]; ok {
+		return true
+	}
+	return policyMapRequest && parameter == "value"
+}
+
 // canonicalizePolicyParameterValue returns a copy of value with every policy
-// name canonicalized, when parameter is a policy-bearing parameter. Values are
+// name canonicalized, when policyBearing is true. Values are
 // canonicalized with policyutil.CanonicalizePolicyName, which is the same
 // function the downstream consumers use, so that ACL enforcement and downstream
 // behavior cannot diverge.
-func canonicalizePolicyParameterValue(parameter string, value interface{}) interface{} {
-	if _, ok := policyBearingParameters[strings.ToLower(parameter)]; !ok {
+func canonicalizePolicyParameterValue(policyBearing bool, value interface{}) interface{} {
+	if !policyBearing {
 		return value
 	}
 
@@ -1263,13 +1302,13 @@ func canonicalizePolicyParameterValue(parameter string, value interface{}) inter
 
 // canonicalizePolicyParameterPatterns applies the request-side policy name
 // normalization to configured ACL patterns, including whole-list patterns.
-func canonicalizePolicyParameterPatterns(parameter string, patterns []interface{}) []interface{} {
-	if _, ok := policyBearingParameters[strings.ToLower(parameter)]; !ok {
+func canonicalizePolicyParameterPatterns(policyBearing bool, patterns []interface{}) []interface{} {
+	if !policyBearing {
 		return patterns
 	}
 	canonicalized := make([]interface{}, len(patterns))
 	for i, pattern := range patterns {
-		canonicalized[i] = canonicalizePolicyParameterValue(parameter, pattern)
+		canonicalized[i] = canonicalizePolicyParameterValue(policyBearing, pattern)
 	}
 	return canonicalized
 }
