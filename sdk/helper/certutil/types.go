@@ -309,7 +309,7 @@ func extractAndSetPrivateKey(c *CertBundle, parsedBundle *ParsedCertBundle) erro
 	case PKCS1Block:
 		c.PrivateKeyType, parsedBundle.PrivateKeyType = RSAPrivateKey, RSAPrivateKey
 	case PKCS8Block:
-		t, err := getPKCS8Type(pemBlock.Bytes)
+		t, signer, err := getPKCS8Type(pemBlock.Bytes)
 		if err != nil {
 			return errutil.UserError{Err: fmt.Sprintf("Error getting key type from pkcs#8: %v", err)}
 		}
@@ -326,6 +326,9 @@ func extractAndSetPrivateKey(c *CertBundle, parsedBundle *ParsedCertBundle) erro
 		case MLDSAPrivateKey:
 			c.PrivateKeyType = MLDSAPrivateKey
 		}
+		// getPKCS8Type already parsed the key; reuse it instead of parsing it again in getSigner.
+		parsedBundle.PrivateKey = signer
+		return nil
 	default:
 		return errutil.UserError{Err: fmt.Sprintf("Unsupported key block type: %s", pemBlock.Type)}
 	}
@@ -461,23 +464,23 @@ func (p *ParsedCertBundle) SetParsedPrivateKey(privateKey crypto.Signer, private
 	p.PrivateKeyBytes = privateKeyBytes
 }
 
-func getPKCS8Type(bs []byte) (PrivateKeyType, error) {
+func getPKCS8Type(bs []byte) (PrivateKeyType, crypto.Signer, error) {
 	k, err := x509.ParsePKCS8PrivateKey(bs)
 	if err != nil {
-		return UnknownPrivateKey, errutil.UserError{Err: fmt.Sprintf("Failed to parse pkcs#8 key: %v", err)}
+		return UnknownPrivateKey, nil, errutil.UserError{Err: fmt.Sprintf("Failed to parse pkcs#8 key: %v", err)}
 	}
 
-	switch k.(type) {
+	switch k := k.(type) {
 	case *ecdsa.PrivateKey:
-		return ECPrivateKey, nil
+		return ECPrivateKey, k, nil
 	case *rsa.PrivateKey:
-		return RSAPrivateKey, nil
+		return RSAPrivateKey, k, nil
 	case ed25519.PrivateKey:
-		return Ed25519PrivateKey, nil
+		return Ed25519PrivateKey, k, nil
 	case *mldsa.PrivateKey:
-		return MLDSAPrivateKey, nil
+		return MLDSAPrivateKey, k, nil
 	default:
-		return UnknownPrivateKey, errutil.UserError{Err: "Found unknown private key type in pkcs#8 wrapping"}
+		return UnknownPrivateKey, nil, errutil.UserError{Err: "Found unknown private key type in pkcs#8 wrapping"}
 	}
 }
 

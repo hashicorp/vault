@@ -6,6 +6,7 @@ package certutil
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -76,6 +77,34 @@ func TestCertBundleConversion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err.Error())
 		}
+	}
+}
+
+func TestCertBundleRejectsInvalidPKCS8Keys(t *testing.T) {
+	key, err := ecdh.X25519().NewPrivateKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		der  []byte
+		want string
+	}{
+		{"malformed", []byte{0x30}, "Failed to parse pkcs#8 key"},
+		{"non-signing X25519", der, "Found unknown private key type in pkcs#8 wrapping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := &pem.Block{Type: string(PKCS8Block), Bytes: tc.der}
+			bundle := CertBundle{PrivateKey: string(pem.EncodeToMemory(block))}
+			if _, err := bundle.ToParsedCertBundle(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %v", tc.want, err)
+			}
+		})
 	}
 }
 
