@@ -187,4 +187,21 @@ module('Unit | Service | auth', function (hooks) {
       assert.strictEqual(this.service.currentToken, 'fresh', 'the new session is current');
     });
   });
+
+  module('#persistAuthData', function () {
+    test('it throws instead of storing auth data without a token', async function (assert) {
+      const setTokenData = sinon.spy(this.service, 'setTokenData');
+      const lookup = sinon.stub(this.service.api.auth, 'tokenLookUpSelf');
+      await assert.rejects(
+        this.service.persistAuthData('1', {
+          authMethodType: 'okta',
+          authMountPath: 'okta',
+          displayName: 'okta',
+        }),
+        /The okta login response did not include a token/
+      );
+      assert.true(setTokenData.notCalled, 'nothing is stored');
+      assert.true(lookup.notCalled, 'lookup-self is not requested without a token');
+    });
+  });
 });
