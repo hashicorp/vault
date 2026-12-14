@@ -1025,21 +1025,68 @@ func (c *Client) Namespace() string {
 	return c.headers.Get(NamespaceHeaderName)
 }
 
+// shallowClone makes a shallow copy of Client under modifyLock.RLock()
+// without copying modifyLock, and clones mutable header/slice fields.
+func (c *Client) shallowClone() *Client {
+	c.modifyLock.RLock()
+	defer c.modifyLock.RUnlock()
+
+	var addr *url.URL
+	if c.addr != nil {
+		addrCopy := *c.addr
+		addr = &addrCopy
+	}
+
+	var mfaCreds []string
+	if len(c.mfaCreds) > 0 {
+		mfaCreds = make([]string, len(c.mfaCreds))
+		copy(mfaCreds, c.mfaCreds)
+	}
+
+	var reqCallbacks []RequestCallback
+	if len(c.requestCallbacks) > 0 {
+		reqCallbacks = make([]RequestCallback, len(c.requestCallbacks))
+		copy(reqCallbacks, c.requestCallbacks)
+	}
+
+	var respCallbacks []ResponseCallback
+	if len(c.responseCallbacks) > 0 {
+		respCallbacks = make([]ResponseCallback, len(c.responseCallbacks))
+		copy(respCallbacks, c.responseCallbacks)
+	}
+
+	var hcpCookie *http.Cookie
+	if c.hcpCookie != nil {
+		cookieCopy := *c.hcpCookie
+		hcpCookie = &cookieCopy
+	}
+
+	return &Client{
+		addr:                  addr,
+		config:                c.config,
+		token:                 c.token,
+		headers:               c.headersInternal(),
+		wrappingLookupFunc:    c.wrappingLookupFunc,
+		mfaCreds:              mfaCreds,
+		policyOverride:        c.policyOverride,
+		requestCallbacks:      reqCallbacks,
+		responseCallbacks:     respCallbacks,
+		replicationStateStore: c.replicationStateStore,
+		hcpCookie:             hcpCookie,
+	}
+}
+
 // WithNamespace makes a shallow copy of Client, modifies it to use
 // the given namespace, and returns it. Passing an empty string will
 // temporarily unset the namespace.
 func (c *Client) WithNamespace(namespace string) *Client {
-	c2 := *c
-	c2.modifyLock = sync.RWMutex{}
-	c.modifyLock.RLock()
-	c2.headers = c.headersInternal()
-	c.modifyLock.RUnlock()
+	c2 := c.shallowClone()
 	if namespace == "" {
 		c2.ClearNamespace()
 	} else {
 		c2.SetNamespace(namespace)
 	}
-	return &c2
+	return c2
 }
 
 // Token returns the access token being used by this client. It will
@@ -1708,10 +1755,9 @@ type (
 // concurrently; any locking needed by callbacks invoked concurrently is the
 // callback's responsibility.
 func (c *Client) WithRequestCallbacks(callbacks ...RequestCallback) *Client {
-	c2 := *c
-	c2.modifyLock = sync.RWMutex{}
+	c2 := c.shallowClone()
 	c2.requestCallbacks = callbacks
-	return &c2
+	return c2
 }
 
 // WithResponseCallbacks makes a shallow clone of Client, modifies it to use
@@ -1720,10 +1766,9 @@ func (c *Client) WithRequestCallbacks(callbacks ...RequestCallback) *Client {
 // concurrently; any locking needed by callbacks invoked concurrently is the
 // callback's responsibility.
 func (c *Client) WithResponseCallbacks(callbacks ...ResponseCallback) *Client {
-	c2 := *c
-	c2.modifyLock = sync.RWMutex{}
+	c2 := c.shallowClone()
 	c2.responseCallbacks = callbacks
-	return &c2
+	return c2
 }
 
 // withConfiguredTimeout wraps the context with a timeout from the client configuration.
