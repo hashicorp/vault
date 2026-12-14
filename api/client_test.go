@@ -1445,6 +1445,46 @@ func TestClientWithNamespace(t *testing.T) {
 	}
 }
 
+func TestClientShallowCloneConcurrencyAndIsolation(t *testing.T) {
+	client, err := NewClient(DefaultConfig())
+	if err != nil {
+		t.Fatalf("err: %s", err)
+	}
+	client.SetNamespace("root-ns")
+
+	// Mutating headers on clients returned by WithRequestCallbacks / WithResponseCallbacks
+	// must not affect the original client.
+	reqCBClient := client.WithRequestCallbacks(func(*Request) {})
+	reqCBClient.SetNamespace("req-ns")
+	if got := client.Namespace(); got != "root-ns" {
+		t.Fatalf("expected original namespace %q, got %q", "root-ns", got)
+	}
+
+	respCBClient := client.WithResponseCallbacks(func(*Response) {})
+	respCBClient.SetNamespace("resp-ns")
+	if got := client.Namespace(); got != "root-ns" {
+		t.Fatalf("expected original namespace %q, got %q", "root-ns", got)
+	}
+
+	// Concurrent reads/clones alongside mutations must be race-free.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			client.SetToken(fmt.Sprintf("tok-%d", i))
+			client.SetNamespace(fmt.Sprintf("ns-%d", i))
+			client.SetPolicyOverride(i%2 == 0)
+		}
+	}()
+
+	for i := 0; i < 100; i++ {
+		_ = client.WithNamespace("child")
+		_ = client.WithRequestCallbacks()
+		_ = client.WithResponseCallbacks()
+	}
+	<-done
+}
+
 func TestVaultProxy(t *testing.T) {
 	const NoProxy string = "NO_PROXY"
 
