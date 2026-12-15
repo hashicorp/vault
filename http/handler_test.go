@@ -25,6 +25,7 @@ import (
 	"github.com/hashicorp/vault/helper/versions"
 	"github.com/hashicorp/vault/internalshared/configutil"
 	"github.com/hashicorp/vault/internalshared/namespace"
+	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault"
@@ -1228,6 +1229,145 @@ func TestHandler_JSONLimitQuotaWrappers(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotNil(t, resp)
+		})
+	}
+}
+
+func TestHandler_OCSPGetEncodedSlashes(t *testing.T) {
+	var capturedReq string
+	var capturedPath string
+
+	core, _, token := vault.TestCoreUnsealedWithConfig(t, &vault.CoreConfig{
+		LogicalBackends: map[string]logical.Factory{
+			"ocspmock": func(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
+				b := &framework.Backend{
+					BackendType: logical.TypeLogical,
+					PathsSpecial: &logical.Paths{
+						Unauthenticated: []string{"ocsp/*", "unified-ocsp/*"},
+					},
+					Paths: []*framework.Path{
+						{
+							Pattern: "ocsp/" + framework.MatchAllRegex("req"),
+							Fields: map[string]*framework.FieldSchema{
+								"req": {Type: framework.TypeString},
+							},
+							Operations: map[logical.Operation]framework.OperationHandler{
+								logical.ReadOperation: &framework.PathOperation{
+									Callback: func(_ context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+										capturedPath = req.Path
+										capturedReq = d.Get("req").(string)
+										return &logical.Response{Data: map[string]interface{}{"ok": true}}, nil
+									},
+								},
+							},
+						},
+						{
+							Pattern: "unified-ocsp/" + framework.MatchAllRegex("req"),
+							Fields: map[string]*framework.FieldSchema{
+								"req": {Type: framework.TypeString},
+							},
+							Operations: map[logical.Operation]framework.OperationHandler{
+								logical.ReadOperation: &framework.PathOperation{
+									Callback: func(_ context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+										capturedPath = req.Path
+										capturedReq = d.Get("req").(string)
+										return &logical.Response{Data: map[string]interface{}{"ok": true}}, nil
+									},
+								},
+							},
+						},
+					},
+				}
+				if err := b.Setup(ctx, conf); err != nil {
+					return nil, err
+				}
+				return b, nil
+			},
+		},
+	})
+	defer core.Shutdown()
+
+	srv := httptest.NewServer(Handler.Handler(&vault.HandlerProperties{
+		Core:           core,
+		ListenerConfig: &configutil.Listener{},
+	}))
+	defer srv.Close()
+
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	require.NoError(t, err)
+	client.SetToken(token)
+	require.NoError(t, client.Sys().Mount("pki", &api.MountInput{Type: "ocspmock"}))
+	require.NoError(t, client.Sys().Mount("ocsp", &api.MountInput{Type: "ocspmock"}))
+
+	payload := "MEIwQDA+MDwwOjAJBgUrDgMCGgUABBT//////////////////////////wQU//////////////////////////8CAQE="
+	encoded := url.PathEscape(payload)
+
+	httpClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	for _, tc := range []struct {
+		mount    string
+		endpoint string
+	}{
+		{"pki", "ocsp"},
+		{"pki", "unified-ocsp"},
+		{"ocsp", "ocsp"},
+	} {
+		t.Run(tc.mount+"/"+tc.endpoint, func(t *testing.T) {
+			capturedPath = ""
+			capturedReq = ""
+			req, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/"+tc.mount+"/"+tc.endpoint+"/"+encoded, nil)
+			require.NoError(t, err)
+
+			resp, err := httpClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, tc.endpoint+"/"+payload, capturedPath)
+			require.Equal(t, payload, capturedReq)
+		})
+	}
+}
+
+func TestHandler_PathCleaningStillRedirectsNonOCSPAndTraversal(t *testing.T) {
+	core, _, _ := vault.TestCoreUnsealed(t)
+	defer core.Shutdown()
+
+	srv := httptest.NewServer(Handler.Handler(&vault.HandlerProperties{
+		Core:           core,
+		ListenerConfig: &configutil.Listener{},
+	}))
+	defer srv.Close()
+
+	httpClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"unencoded double slash on ocsp", "/v1/pki/ocsp/MEIw//=="},
+		{"encoded traversal on ocsp", "/v1/pki/ocsp/..%2F..%2Fsys%2Fhealth"},
+		{"encoded double slash on non-ocsp", "/v1/secret/data/a%2F%2Fb"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, srv.URL+tc.path, nil)
+			require.NoError(t, err)
+
+			resp, err := httpClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			require.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
 		})
 	}
 }
