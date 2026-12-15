@@ -41,7 +41,7 @@ import (
 	"github.com/hashicorp/vault/vault/quotas"
 	ttlcache "github.com/jellydator/ttlcache/v3"
 	"github.com/mitchellh/mapstructure"
-	"github.com/okta/okta-sdk-golang/v5/okta"
+	"github.com/okta/okta-sdk-golang/v6/okta"
 	otplib "github.com/pquerna/otp"
 	totplib "github.com/pquerna/otp/totp"
 )
@@ -2178,7 +2178,7 @@ func (c *Core) validateOkta(ctx context.Context, mConfig *mfa.Config, username s
 		// the other ones are nil. This is (probably) because the structure of the returned JSON
 		// varies based on what the factor status is.
 		switch {
-		case result.UserFactorPushTransactionWaiting != nil:
+		case result.UserFactorPushTransactionWaitingNMC != nil, result.UserFactorPushTransactionWaitingNoNMC != nil:
 		case result.UserFactorPushTransaction != nil:
 			return nil
 		case result.UserFactorPushTransactionRejected != nil:

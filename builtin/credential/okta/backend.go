@@ -14,7 +14,7 @@ import (
 	"github.com/hashicorp/vault/sdk/helper/cidrutil"
 	"github.com/hashicorp/vault/sdk/logical"
 	ttlcache "github.com/jellydator/ttlcache/v3"
-	"github.com/okta/okta-sdk-golang/v5/okta"
+	"github.com/okta/okta-sdk-golang/v6/okta"
 )
 
 const (
@@ -370,13 +370,13 @@ func (b *backend) Login(ctx context.Context, req *logical.Request, username, pas
 }
 
 func (b *backend) getOktaGroups(ctx context.Context, client *okta.APIClient, user *okta.User) ([]string, error) {
-	groups, resp, err := client.UserAPI.ListUserGroups(ctx, user.GetId()).Execute()
+	groups, resp, err := client.UserResourcesAPI.ListUserGroups(ctx, user.GetId()).Execute()
 	if err != nil {
 		return nil, err
 	}
 	oktaGroups := make([]string, 0, len(groups))
 	for _, group := range groups {
-		oktaGroups = append(oktaGroups, group.Profile.GetName())
+		oktaGroups = append(oktaGroups, oktaGroupName(group.Profile))
 	}
 	for resp.HasNextPage() {
 		var nextGroups []*okta.Group
@@ -385,13 +385,27 @@ func (b *backend) getOktaGroups(ctx context.Context, client *okta.APIClient, use
 			return nil, err
 		}
 		for _, group := range nextGroups {
-			oktaGroups = append(oktaGroups, group.Profile.GetName())
+			oktaGroups = append(oktaGroups, oktaGroupName(group.Profile))
 		}
 	}
 	if b.Logger().IsDebug() {
 		b.Logger().Debug("Groups fetched from Okta", "num_groups", len(oktaGroups), "groups", fmt.Sprintf("%#v", oktaGroups))
 	}
 	return oktaGroups, nil
+}
+
+// oktaGroupName returns the name from a group profile. In the v6 SDK the profile
+// is a oneOf of the Okta user group and Active Directory group profiles.
+func oktaGroupName(p *okta.GroupProfile) string {
+	switch {
+	case p == nil:
+		return ""
+	case p.OktaUserGroupProfile != nil:
+		return p.OktaUserGroupProfile.GetName()
+	case p.OktaActiveDirectoryGroupProfile != nil:
+		return p.OktaActiveDirectoryGroupProfile.GetName()
+	}
+	return ""
 }
 
 const backendHelp = `
