@@ -80,10 +80,14 @@ on:
       testable-packages:
         value: ${{ jobs.core.outputs.testable-packages }}
 
+permissions: {}
+
 jobs:
   # Core are the Linux builds that are officially supported and tested as part of the normal
   # CI/CD pipeline.
   core:
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -171,6 +175,8 @@ jobs:
   # convenience but are not built or tested as part our normal CI pipeline.
   extended:
     if: inputs.build-all == true
+    permissions:
+      contents: read
     strategy:
       matrix:
         docker:
@@ -228,7 +234,6 @@ jobs:
     if: always()
     runs-on: ${{ fromJSON(inputs.compute-small) }}
     permissions:
-      id-token: write
       contents: read
     needs:
       - core
