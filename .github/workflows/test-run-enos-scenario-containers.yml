@@ -31,6 +31,18 @@ on:
       vault-version:
         required: true
         type: string
+      environment:
+        description: GitHub deployment environment providing secrets for container scenario tests.
+        required: false
+        default: ci
+        type: string
+    secrets:
+      ELEVATED_GITHUB_TOKEN:
+        required: true
+      VAULT_LICENSE:
+        required: false
+
+permissions: {}
 
 jobs:
   metadata:
@@ -38,9 +50,11 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: read
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
     outputs:
       build-date: ${{ steps.metadata.outputs.build-date }}
       is-ent-repo: ${{ steps.global-metadata.outputs.is-ent-repo }}
@@ -81,6 +95,9 @@ jobs:
     name: run ${{ matrix.scenario.id.filter }}
     permissions:
       contents: read
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
     runs-on: ${{ fromJSON(needs.metadata.outputs.is-ent-repo == 'true' && (contains(inputs.build-artifact-name, 'arm64') && '["self-hosted","ubuntu-24.04-arm64"]' || '["self-hosted","ubuntu-22.04-x64"]') || (contains(inputs.build-artifact-name, 'arm64') && '"ubuntu-22.04-arm"' || '"ubuntu-latest"')) }}
     strategy:
       fail-fast: false # don't fail as that can skip required cleanup steps for jobs
@@ -98,8 +115,10 @@ jobs:
           path: ./enos/support/downloads
       - if: inputs.vault-edition != 'ce'
         name: Configure license
+        env:
+          VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
         run: |
-          echo "${{ secrets.VAULT_LICENSE }}" > ./enos/support/vault.hclic || true
+          printf '%s\n' "${VAULT_LICENSE}" > ./enos/support/vault.hclic || true
       - name: Run Enos scenario
         id: run-scenario
         env:
