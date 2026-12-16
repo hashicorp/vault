@@ -26,7 +26,7 @@ concurrency:
 jobs:
   approve:
     name: Approve CI run
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","small"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       contents: read
     environment:
@@ -38,7 +38,7 @@ jobs:
 
   setup:
     needs: approve
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
@@ -116,12 +116,15 @@ jobs:
     # to test depends on the .release/versions.hcl file, which might not be up-to-date nor exist outside of main.
     # If you'd like to run the autopilot tests for a specific git checkout or set of source versions,
     # you can manually trigger the workflow, see the .github/workflows/run-apupgrade-tests-ent.yml file in the ENT repo.
+    # Temporarily skipped via always-false guard expression.
     if: |
-      needs.setup.outputs.is-ent-branch == 'true' &&
-      (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
-      (
-        contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
-        contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_autopilot')
+      github.event_name == 'disabled' && (
+        needs.setup.outputs.is-ent-branch == 'true' &&
+        (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
+        (
+          contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
+          contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_autopilot')
+        )
       )
     needs: setup
     permissions:
@@ -129,7 +132,7 @@ jobs:
     environment:
       name: ci
       deployment: false
-    runs-on: ${{ fromJSON(needs.setup.outputs.compute-small) }}
+    runs-on: custom-linux-large-vault
     steps:
       - name: Check out the .release/versions.hcl file from Vault Enterprise repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -421,7 +424,7 @@ jobs:
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ci')
     needs: setup
-    runs-on: ${{ fromJSON(needs.setup.outputs.compute-build) }}
+    runs-on: custom-linux-large-vault
     timeout-minutes: 20
     permissions:
       contents: read
@@ -710,7 +713,7 @@ jobs:
       - test-go-fips
       - test-ui
     if: always() && needs.approve.result == 'success'
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read

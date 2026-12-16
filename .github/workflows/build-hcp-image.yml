@@ -35,6 +35,6 @@ permissions: {}
 jobs:
   create-image:
     permissions: {}
-    runs-on: ubuntu-latest
+    runs-on: custom-linux-large-vault
     steps:
       - run: exit 0

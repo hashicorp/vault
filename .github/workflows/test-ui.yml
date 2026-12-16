@@ -47,7 +47,7 @@ jobs:
     environment:
       name: ${{ inputs.environment }}
       deployment: false
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: custom-linux-large-vault
     outputs:
       ui-go-binary-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -88,7 +88,7 @@ jobs:
     name: Build JS for UI Tests
     permissions:
       contents: read
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    runs-on: custom-linux-large-vault
     outputs:
       ui-js-bundle-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -117,7 +117,7 @@ jobs:
     environment:
       name: ${{ inputs.environment }}
       deployment: false
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    runs-on: custom-linux-large-vault
     strategy:
       fail-fast: false
       matrix:
@@ -180,7 +180,7 @@ jobs:
 
   test-ui-complete:
     permissions: {}
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    runs-on: custom-linux-large-vault
     needs: [test-ui-build-go, test-ui-build-js, test-ui]
     steps:
       - id: status
