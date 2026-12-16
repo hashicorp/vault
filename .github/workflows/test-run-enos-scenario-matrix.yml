@@ -79,7 +79,7 @@ permissions: {}
 
 jobs:
   metadata:
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64", "large"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       contents: read
       pull-requests: read
@@ -168,7 +168,7 @@ jobs:
       fail-fast: false # don't fail as that can skip required cleanup steps for jobs
       matrix:
         include: ${{ fromJSON(needs.metadata.outputs.sample) }}
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: custom-linux-large-vault
     permissions:
       contents: read
     environment:

@@ -138,7 +138,7 @@ jobs:
     environment:
       name: ${{ inputs.environment }}
       deployment: false
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    runs-on: custom-linux-large-vault
     outputs:
       is-ent-branch: ${{ steps.global-metadata.outputs.is-ent-branch }}
       is-ent-repo: ${{ steps.global-metadata.outputs.is-ent-repo }}
@@ -281,7 +281,7 @@ jobs:
     environment:
       name: ${{ inputs.environment }}
       deployment: false
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: custom-linux-large-vault
     strategy:
       fail-fast: false
       matrix:
@@ -779,7 +779,7 @@ jobs:
     needs:
       - test-matrix
       - test-go
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
