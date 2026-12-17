@@ -914,3 +914,112 @@ tOTWinxvoiOLuYwo9CyGgq4qKBFsrY0aE0gdA7oTQkpbEbo2EbqiWUl/PTCl1Y4Z
 nSZ0n+4q9QC9RLrWwYTwh838d5RVLUst2mBKSA+vn7YkqmBJbdBC6nkd7n7H
 -----END CERTIFICATE-----
 `
+
+// TestUnitOCSPResponseSignedByIntermediateIssuer verifies that an OCSP response
+// signed directly by an intermediate CA issuer (with the intermediate certificate
+// included in the response as ocspRes.Certificate) is correctly recognized and verified
+// without requiring delegated OCSP responder validation.
+func TestUnitOCSPResponseSignedByIntermediateIssuer(t *testing.T) {
+	_, _, interKey, interCa, leafCert := createIntermediateCaAndLeafCerts(t)
+
+	now := time.Now()
+	template := ocsp.Response{
+		Certificate:  interCa,
+		SerialNumber: leafCert.SerialNumber,
+		ThisUpdate:   now.Add(-1 * time.Hour),
+		NextUpdate:   now.Add(1 * time.Hour),
+		Status:       ocsp.Good,
+	}
+
+	responseBytes, err := ocsp.CreateResponse(interCa, interCa, template, interKey)
+	require.NoError(t, err)
+
+	parsedResp, err := ocsp.ParseResponseForCert(responseBytes, leafCert, nil)
+	require.NoError(t, err)
+	require.NotNil(t, parsedResp.Certificate, "OCSP response must include the responder certificate")
+
+	err = validateOCSPParsedResponse(parsedResp, leafCert, interCa, nil)
+	require.NoError(t, err, "validation should succeed when responder certificate matches the issuer")
+
+	// Also test end-to-end via client.GetRevocationStatus
+	ocspHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(responseBytes)
+	})
+	ts := httptest.NewServer(ocspHandler)
+	defer ts.Close()
+
+	logFactory := func() hclog.Logger {
+		return hclog.NewNullLogger()
+	}
+	client := New(logFactory, 100)
+	config := &VerifyConfig{
+		OcspEnabled:         true,
+		OcspServersOverride: []string{ts.URL},
+		OcspFailureMode:     FailOpenFalse,
+	}
+
+	status, err := client.GetRevocationStatus(context.Background(), leafCert, interCa, config)
+	require.NoError(t, err)
+	require.NoError(t, status.err)
+	require.Equal(t, &ocspStatus{code: ocspStatusGood}, status)
+}
+
+func createIntermediateCaAndLeafCerts(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate, *ecdsa.PrivateKey, *x509.Certificate, *x509.Certificate) {
+	rootCaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err, "failed generating root key for CA")
+
+	rootTemplate := &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "Root CA"},
+		SerialNumber:          big.NewInt(1),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		NotBefore:             time.Now().Add(-1 * time.Second),
+		NotAfter:              time.Now().AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	rootCaBytes, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootCaKey.PublicKey, rootCaKey)
+	require.NoError(t, err, "failed generating root ca")
+
+	rootCa, err := x509.ParseCertificate(rootCaBytes)
+	require.NoError(t, err, "failed parsing root ca")
+
+	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err, "failed generating intermediate key")
+
+	interTemplate := &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "Intermediate CA"},
+		SerialNumber:          big.NewInt(2),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
+		NotBefore:             time.Now().Add(-1 * time.Second),
+		NotAfter:              time.Now().AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	interCaBytes, err := x509.CreateCertificate(rand.Reader, interTemplate, rootCa, &interKey.PublicKey, rootCaKey)
+	require.NoError(t, err, "failed generating intermediate ca")
+
+	interCa, err := x509.ParseCertificate(interCaBytes)
+	require.NoError(t, err, "failed parsing intermediate ca")
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err, "failed generating leaf key")
+
+	leafTemplate := &x509.Certificate{
+		Subject:            pkix.Name{CommonName: "Leaf Cert"},
+		SerialNumber:       big.NewInt(3),
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		NotBefore:          time.Now().Add(-1 * time.Second),
+		NotAfter:           time.Now().AddDate(1, 0, 0),
+		KeyUsage:           x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafCertBytes, err := x509.CreateCertificate(rand.Reader, leafTemplate, interCa, &leafKey.PublicKey, interKey)
+	require.NoError(t, err, "failed generating leaf cert")
+
+	leafCert, err := x509.ParseCertificate(leafCertBytes)
+	require.NoError(t, err, "failed parsing leaf cert")
+
+	return rootCaKey, rootCa, interKey, interCa, leafCert
+}

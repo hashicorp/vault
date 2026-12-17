@@ -12,6 +12,7 @@ import (
 
 	"github.com/hashicorp/vault/api"
 	base "github.com/hashicorp/vault/command/base"
+	"github.com/hashicorp/vault/sdk/helper/certutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -261,4 +262,109 @@ func TestPKIReIssueIntermediate_Stdin(t *testing.T) {
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 	require.Equal(t, "Reissued From Stdin", cert.Subject.CommonName)
+}
+
+// TestPKIReIssueIntermediate_ParameterSet verifies that pki reissue gives the
+// new issuer the same ML-DSA parameter set as the template issuer, unless the
+// user asks for a different one, and that other key types are unaffected.
+// Previously the new issuer was always ml-dsa-44, because the template built
+// from the source certificate never carried a parameter_set and the API
+// defaults a missing one to ml-dsa-44.
+func TestPKIReIssueIntermediate_ParameterSet(t *testing.T) {
+	t.Parallel()
+
+	client, closer := testVaultServer(t)
+	t.Cleanup(closer)
+
+	tests := []struct {
+		name             string
+		keyType          string
+		parameterSet     string   // parameter set of the template issuer, empty for key types without one
+		extraArgs        []string // K=V arguments given to pki reissue
+		wantAlgorithm    x509.PublicKeyAlgorithm
+		wantParameterSet certutil.ParameterSet
+	}{
+		{
+			name:             "ml-dsa-44",
+			keyType:          "ml-dsa",
+			parameterSet:     certutil.MLDSA44,
+			wantAlgorithm:    x509.MLDSA,
+			wantParameterSet: certutil.MLDSA44,
+		},
+		{
+			name:             "ml-dsa-65",
+			keyType:          "ml-dsa",
+			parameterSet:     certutil.MLDSA65,
+			wantAlgorithm:    x509.MLDSA,
+			wantParameterSet: certutil.MLDSA65,
+		},
+		{
+			name:             "ml-dsa-87",
+			keyType:          "ml-dsa",
+			parameterSet:     certutil.MLDSA87,
+			wantAlgorithm:    x509.MLDSA,
+			wantParameterSet: certutil.MLDSA87,
+		},
+		{
+			name:             "ml-dsa-65-overridden-to-87",
+			keyType:          "ml-dsa",
+			parameterSet:     certutil.MLDSA65,
+			extraArgs:        []string{"parameter_set=" + certutil.MLDSA87},
+			wantAlgorithm:    x509.MLDSA,
+			wantParameterSet: certutil.MLDSA87,
+		},
+		{
+			name:          "ec",
+			keyType:       "ec",
+			wantAlgorithm: x509.ECDSA,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mount := "pki-" + tt.name
+			require.NoError(t, client.Sys().Mount(mount, &api.MountInput{
+				Type:   "pki",
+				Config: api.MountConfigInput{MaxLeaseTTL: "87600h"},
+			}))
+
+			rootData := map[string]interface{}{
+				"common_name": "Root",
+				"key_type":    tt.keyType,
+				"issuer_name": "template",
+				"ttl":         "87600h",
+			}
+			if tt.parameterSet != "" {
+				rootData["parameter_set"] = tt.parameterSet
+			}
+			_, err := client.Logical().Write(mount+"/root/generate/internal", rootData)
+			require.NoError(t, err)
+
+			stdout := bytes.NewBuffer(nil)
+			stderr := bytes.NewBuffer(nil)
+			args := []string{
+				"pki", "reissue", "-format=json", "-issuer_name=reissued",
+				mount + "/issuer/template", // parent
+				mount + "/issuer/template", // template
+				mount + "/",
+			}
+			code := RunCustom(append(args, tt.extraArgs...), &base.RunOptions{Stdout: stdout, Stderr: stderr, Client: client})
+			require.Equal(t, 0, code, "stdout: %s\nstderr: %s", stdout, stderr)
+
+			resp, err := client.Logical().Read(mount + "/issuer/reissued")
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			certPEM, ok := resp.Data["certificate"].(string)
+			require.True(t, ok)
+			block, _ := pem.Decode([]byte(certPEM))
+			require.NotNil(t, block)
+			cert, err := x509.ParseCertificate(block.Bytes)
+			require.NoError(t, err)
+
+			require.Equal(t, tt.wantAlgorithm, cert.PublicKeyAlgorithm, "key algorithm of the reissued issuer")
+			require.Equal(t, tt.wantParameterSet, certutil.GetMLDSAParameterSet(cert.PublicKey), "parameter set of the reissued issuer")
+		})
+	}
 }

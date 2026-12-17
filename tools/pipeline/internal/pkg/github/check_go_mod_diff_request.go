@@ -45,6 +45,10 @@ type CheckGoModDiffReq struct {
 	// the first go.work in the current directory or its parents is used.
 	GoWork string `json:"go_work,omitempty"`
 
+	// AllowRequire are "path:a-version:b-version" require drifts to allow.
+	// Both versions must match for a drift to be allowed.
+	AllowRequire []string `json:"allow_require,omitempty"`
+
 	// DiffOpts the option to pass to the Go module diff.
 	DiffOpts *golang.DiffOpts `json:"diff_opts,omitempty"`
 }
@@ -62,6 +66,9 @@ type CheckGoModDiff struct {
 	Error   string         `json:"error,omitempty"`
 	Path    string         `json:"path,omitempty"`
 	ModDiff golang.ModDiff `json:"diff,omitempty"`
+	// Allowed are the require drifts that were explicitly allowed. They do
+	// not count as differences.
+	Allowed []golang.AllowedRequire `json:"allowed,omitempty"`
 }
 
 // Run runs the request check go.mod's for diffs.
@@ -86,6 +93,16 @@ func (r *CheckGoModDiffReq) Run(
 	if err = r.validate(); err != nil {
 		return nil, fmt.Errorf("validating request: %w", err)
 	}
+
+	allowed, err := golang.ParseAllowedRequires(r.AllowRequire)
+	if err != nil {
+		return nil, fmt.Errorf("validating request: %w", err)
+	}
+	diffOpts := *golang.DefaultDiffOpts()
+	if r.DiffOpts != nil {
+		diffOpts = *r.DiffOpts
+	}
+	diffOpts.AllowRequire = allowed
 
 	// List the workspace modules before cloning, which changes the working
 	// directory to the clone. A listing failure is fatal so that we never fall
@@ -240,7 +257,7 @@ func (r *CheckGoModDiffReq) Run(
 		}
 
 		// Diff the contents
-		diffCheck.ModDiff, _, _, err = golang.DiffModFiles(aSource, bSource, r.DiffOpts)
+		diffCheck.ModDiff, diffCheck.Allowed, _, _, err = golang.DiffModFiles(aSource, bSource, &diffOpts)
 		if err != nil {
 			diffCheck.Err = fmt.Errorf("checking diff on %s: %w", path, err)
 			diffCheck.Error = diffCheck.Err.Error()
@@ -284,6 +301,10 @@ func (r *CheckGoModDiffReq) validate() error {
 
 	if r.AOwner == r.BOwner && r.ARepo == r.BRepo && r.ABranch == r.BBranch {
 		return errors.New("cannot use same repository and branch on both sides of the diff")
+	}
+
+	if _, err := golang.ParseAllowedRequires(r.AllowRequire); err != nil {
+		return err
 	}
 
 	if r.WorkspaceModules && len(r.Paths) > 0 {
@@ -367,6 +388,9 @@ func (r *CheckGoModDiffRes) ToTable(err error) (table.Writer, error) {
 				return nil, err
 			}
 			t.AppendRow(table.Row{check.Path, diff.Directive.Explanation(), diffText})
+		}
+		for _, allowed := range check.Allowed {
+			t.AppendRow(table.Row{check.Path, "The 'require' directives do not match (allowed)", allowed.Path + " " + allowed.AVersion + " -> " + allowed.BVersion})
 		}
 	}
 	t.SuppressEmptyColumns()

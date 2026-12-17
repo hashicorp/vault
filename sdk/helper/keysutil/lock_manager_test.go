@@ -114,3 +114,39 @@ func TestRestorePolicy_NilPolicy(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "backup data does not contain a valid policy")
 }
+
+// TestIsValidKeyName verifies that isValidKeyName accepts and rejects names
+// consistently with framework.GenericNameRegex.
+func TestIsValidKeyName(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		valid bool
+	}{
+		{"a", true},
+		{"_", true},
+		{"ab", true},
+		{"my-key", true},
+		{"my.key", true},
+		{"my_key", true},
+		{"key123", true},
+		{"UPPER", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"...", false},
+		{"/victim", false},
+		{"x/../victim", false},
+		{"a-", false},
+		{"-a", false},
+		{"a b", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.valid, isValidKeyName(tc.name),
+				"isValidKeyName(%q) returned unexpected result", tc.name)
+		})
+	}
+}

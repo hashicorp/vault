@@ -20,6 +20,7 @@ import sinon from 'sinon';
 import { login } from 'vault/tests/helpers/auth/auth-helpers';
 import { overrideResponse } from 'vault/tests/helpers/stubs';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
+import { Response } from 'miragejs';
 
 // ---------------------------------------------------------------------------
 // Shared stub helpers — called AFTER login(), BEFORE visit()
@@ -209,5 +210,85 @@ module('Acceptance | leases show — revokeLease / renewLease actions', function
     await click('[data-test-renew-lease-submit]');
 
     assert.dom('[data-test-flash-message]').exists('danger flash is shown when renew fails');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// List page — empty state handling
+// ---------------------------------------------------------------------------
+
+module('Acceptance | leases list — empty state (404)', function (hooks) {
+  setupApplicationTest(hooks);
+  setupMirage(hooks);
+
+  hooks.beforeEach(async function () {
+    await login();
+    stubCapabilities(this.owner);
+  });
+
+  test('list page shows empty state when no leases exist (404 from API)', async function (assert) {
+    // Stub the root leases endpoint to return 404 (no leases)
+    this.server.get(
+      '/sys/leases/lookup/',
+      () => new Response(404, { 'Content-Type': 'application/json' }, { errors: [] })
+    );
+
+    await visit('/vault/access/leases/list');
+
+    assert.strictEqual(
+      currentRouteName(),
+      'vault.cluster.access.leases.list-root',
+      'stays on list-root route after 404'
+    );
+
+    assert
+      .dom(GENERAL.emptyStateTitle)
+      .hasText('There are currently no leases.', 'shows empty state title when no leases exist');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sidebar navigation — active state
+// ---------------------------------------------------------------------------
+
+module('Acceptance | leases — sidebar navigation active state', function (hooks) {
+  setupApplicationTest(hooks);
+  setupMirage(hooks);
+
+  hooks.beforeEach(async function () {
+    await login();
+    stubLeasesListAtPrefix(this.server);
+    stubCapabilities(this.owner);
+  });
+
+  test('Leases nav link is active on the lease list root route', async function (assert) {
+    await visit('/vault/access/leases/list/');
+
+    assert.strictEqual(
+      currentRouteName(),
+      'vault.cluster.access.leases.list-root',
+      'the lease list root route renders'
+    );
+
+    assert
+      .dom('[data-test-sidebar-nav-link="Leases"]')
+      .hasClass('active', 'Leases nav link is active on the lease list root route');
+  });
+
+  test('Leases nav link is active on a lease prefix route', async function (assert) {
+    await visit('/vault/access/leases/list/auth/token/create/');
+
+    assert
+      .dom('[data-test-sidebar-nav-link="Leases"]')
+      .hasClass('active', 'Leases nav link is active on a lease prefix route');
+  });
+
+  test('Leases nav link is active on a lease detail route', async function (assert) {
+    stubLeaseLookup(this.server, 'auth/token/create/hvs.xyz123');
+    await visit('/vault/access/leases/show/auth/token/create/hvs.xyz123');
+
+    assert
+      .dom('[data-test-sidebar-nav-link="Leases"]')
+      .hasClass('active', 'Leases nav link is active on a lease detail route');
   });
 });

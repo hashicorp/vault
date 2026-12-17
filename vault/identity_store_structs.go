@@ -58,6 +58,20 @@ type IdentityStore struct {
 	// to enable richer queries based on multiple indexes.
 	db *memdb.MemDB
 
+	// entityMetadataDB is the in-memory database where frequently changing entity updates
+	// like entity last login, or token creation timestamps are stored. These dbs are
+	// separated to prevent frequent changes from affecting the main memdb instance.
+	entityMetadataDB *memdb.MemDB
+	// disableEntityMetadataTracking is set by environment variable and will prevent vault
+	// from tracking entity metadata
+	disableEntityMetadataTracking bool
+
+	// entityMetadataLoadComplete closes only after all entity metadata objects have been
+	// merged into memdb. This indicates vault is ready to 1) handle archive requests 2) flush timestamps
+	entityMetadataLoadComplete chan struct{}
+	entityMetadataLoadLock     sync.Mutex
+	entityMetadataLoadCancel   context.CancelFunc
+
 	// lock is the high-level IdentityStore lock, which protects underlying
 	// state against concurrent modification/access. If needed, callers should
 	// be sure to take this lock **before** (and never after) taking out any of
@@ -108,6 +122,9 @@ type IdentityStore struct {
 	// buckets
 	tpmgroupPacker *storagepacker.StoragePacker
 
+	// entityMetadataPacker is used to pack entity metadata entries into 256 buckets
+	entityMetadataPacker *storagepacker.StoragePacker
+
 	// disableLowerCaseNames: if true, Vault will NOT automatically resolve all entity names to lowercase,
 	// meaning the Vault Identity Store is operating in case sensitive mode.
 	disableLowerCasedNames bool
@@ -146,6 +163,11 @@ type IdentityStore struct {
 	scimCleanupCtx context.Context
 	// scimCleanupCancel cancels all background SCIM client cleanup goroutines.
 	scimCleanupCancel context.CancelFunc
+
+	// scimCleanupNudge tracks running cleanup goroutines by clientID. The value
+	// is a buffered channel (capacity 1) that can be sent to in order to wake
+	// the goroutine early from its backoff sleep.
+	scimCleanupNudge sync.Map // map[string]chan struct{}
 }
 
 type groupDiff struct {

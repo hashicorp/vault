@@ -6,12 +6,10 @@
 import Ember from 'ember';
 import { service } from '@ember/service';
 import Route from '@ember/routing/route';
-import clearModelCache from 'vault/utils/shared-model-boundary';
 
 export default class LogoutRoute extends Route {
   @service analytics;
   @service auth;
-  @service store;
   @service controlGroup;
   @service flashMessages;
   @service console;
@@ -21,11 +19,11 @@ export default class LogoutRoute extends Route {
   @service version;
   @service customMessages;
 
-  modelTypes = ['secret'];
-
   beforeModel({ to: { queryParams } }) {
     const ns = this.namespaceService.path;
     this.auth.deleteCurrentToken();
+    // Leftover sessions would otherwise be reloaded after logout and keep the user off the login page.
+    this.auth.clearClusterSessions();
     this.controlGroup.deleteTokens();
     this.namespaceService.reset();
     this.console.set('isOpen', false);
@@ -51,8 +49,5 @@ export default class LogoutRoute extends Route {
       const { cluster_name } = this.paramsFor('vault.cluster');
       location.assign(this.router.urlFor('vault.cluster.auth', cluster_name, { queryParams }));
     }
-  }
-  deactivate() {
-    clearModelCache(this.store, this.modelTypes);
   }
 }

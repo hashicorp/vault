@@ -279,6 +279,7 @@ message TokenEntry {
   string inline_policy = 20;
   bool no_identity_policies = 21;
   string external_id = 22;
+  EphemeralIdentityContext ephemeral_identity = 23;
 }
 
 message LeaseOptions {
@@ -815,4 +816,13 @@ message RecordObservationRequest {
 
 service Observations {
   rpc RecordObservation(RecordObservationRequest) returns (Empty);
+}
+
+message EphemeralIdentityContext {
+  int32 version = 1;
+  string source_id = 2;
+  string source_type = 3;
+  string subject = 4;
+  repeated string groups = 5;
+  map<string, string> metadata = 6;
 }

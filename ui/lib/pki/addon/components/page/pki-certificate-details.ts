@@ -9,7 +9,6 @@ import { service } from '@ember/service';
 import { action } from '@ember/object';
 import { task } from 'ember-concurrency';
 import { waitFor } from '@ember/test-waiters';
-import errorMessage from 'vault/utils/error-message';
 import { toLabel } from 'core/helpers/to-label';
 import { parseCertificate } from 'vault/utils/parse-pki-cert';
 
@@ -87,14 +86,15 @@ export default class PkiCertificateDetailsComponent extends Component<Args> {
   };
 
   @action
-  downloadCert() {
+  async downloadCert() {
     try {
       const { certificate, serial_number } = this.args.certData;
       const formattedSerial = serial_number?.replace(/(\s|:)+/g, '-') || '';
       this.download.pem(formattedSerial, certificate as string);
       this.flashMessages.info('Your download has started.');
     } catch (err) {
-      this.flashMessages.danger(errorMessage(err, 'Unable to prepare certificate for download.'));
+      const { message } = await this.api.parseError(err, 'Unable to prepare certificate for download.');
+      this.flashMessages.danger(message);
     }
   }
 

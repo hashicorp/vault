@@ -54,10 +54,10 @@ jobs:
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
           secrets: |
-            kv/data/github/hashicorp/vault-enterprise/github-token username-and-token | PRIVATE_REPO_GITHUB_TOKEN;
+            kv/data/github/hashicorp/vault-enterprise/github-token token | ELEVATED_GITHUB_TOKEN;
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ inputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.PRIVATE_REPO_GITHUB_TOKEN }}
+          github-token: ${{ inputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only
       - uses: ./.github/actions/install-tools
         with:
@@ -65,7 +65,7 @@ jobs:
       - name: build-go-dev
         env:
           GIT_CONFIG_COUNT: ${{ inputs.is-ent-repo == 'true' && '1' || '0' }}
-          GIT_CONFIG_KEY_0: url.https://user:${{ steps.secrets.outputs.PRIVATE_REPO_GITHUB_TOKEN }}@github.com.insteadOf
+          GIT_CONFIG_KEY_0: url.https://user:${{ steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com
           # Skip go generate. Generated code should be checked in.
           SKIP_GEN: "1"
@@ -78,7 +78,7 @@ jobs:
           make dev
       - name: Upload Vault Binary for UI Tests
         id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ./bin/vault
           name: vault-ui-test-binary
@@ -104,7 +104,7 @@ jobs:
         run: pnpm build:jsondiffpatch && pnpm exec ember build --environment=test --output-path=dist
       - name: Upload Ember Test Bundle
         id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ./ui/dist
           name: vault-ui-test-bundle
@@ -139,9 +139,7 @@ jobs:
           caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
           token: ${{ steps.vault-auth.outputs.token }}
           secrets: |
-            kv/data/github/hashicorp/vault-enterprise/github-token username-and-token | PRIVATE_REPO_GITHUB_TOKEN;
             kv/data/github/hashicorp/vault-enterprise/license license_1 | VAULT_LICENSE;
-            kv/data/github/${{ github.repository }}/datadog-ci DATADOG_API_KEY;
       - name: Install Chrome
         uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
         with:
@@ -149,12 +147,12 @@ jobs:
       - name: Setup pnpm
         uses: ./.github/actions/set-up-pnpm
       - name: Download Ember Test Bundle
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./ui/dist
           artifact-ids: ${{ needs.test-ui-build-js.outputs.ui-js-bundle-artifact-id }}
       - name: Download Vault Binary
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./bin
           artifact-ids: ${{ needs.test-ui-build-go.outputs.ui-go-binary-artifact-id }}
@@ -183,36 +181,10 @@ jobs:
             --parallel="$PARALLEL_COUNT" \
             --path=dist
       - if: always() && strategy.job-index != 0
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results-ui-${{ strategy.job-index }}
           path: ui/test-results
-      - name: Prepare datadog-ci
-        if: always() && startsWith(github.repository, 'hashicorp/vault') && strategy.job-index != 0
-        continue-on-error: true
-        run: |
-          if type datadog-ci > /dev/null 2>&1; then
-            exit 0
-          fi
-          # Curl does not always exit 1 if things go wrong. To determine if this is successful
-          # we'll silence all non-error output and check the results to determine success.
-          if ! out="$(curl -sSL --fail https://github.com/DataDog/datadog-ci/releases/latest/download/datadog-ci_linux-x64 --output /usr/local/bin/datadog-ci 2>&1)"; then
-            printf "failed to download datadog-ci: %s" "$out"
-          fi
-          if [[ -n "$out" ]]; then
-            printf "failed to download datadog-ci: %s" "$out"
-          fi
-          chmod +x /usr/local/bin/datadog-ci
-      - name: Upload test results to DataDog
-        if: (success() || failure()) && strategy.job-index != 0
-        continue-on-error: true
-        env:
-          DD_ENV: ci
-        run: |
-          if [[ ${{ github.repository }} == 'hashicorp/vault' ]]; then
-            export DATADOG_API_KEY=${{ secrets.DATADOG_API_KEY }}
-          fi
-          datadog-ci junit upload --service "$GITHUB_REPOSITORY" 'ui/test-results/qunit/results.xml'
       - if: always() && strategy.job-index != 0
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
         with:

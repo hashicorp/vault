@@ -66,7 +66,7 @@ export default class SecretsBackendConfigurationEdit extends Route {
 
     // if the engine type is not configurable or a form class does not exist for the type return a 404.
     if (!engineDisplayData(effectiveType)?.isConfigurable || !formClass) {
-      throw { httpStatus: 404, backend };
+      throw { status: 404, backend };
     }
 
     return {

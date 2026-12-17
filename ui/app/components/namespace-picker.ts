@@ -7,15 +7,15 @@ import Component from '@glimmer/component';
 import { action } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
 import { service } from '@ember/service';
+import { didCancel } from 'ember-concurrency';
 import keys from 'core/utils/keys';
-import errorMessage from 'vault/utils/error-message';
 
+import type ApiService from 'vault/services/api';
 import type CapabilitiesService from 'vault/services/capabilities';
 import type Router from 'vault/router';
 import type NamespaceService from 'vault/services/namespace';
 import type { NamespaceOption } from 'vault/services/namespace';
 import type AuthService from 'vault/services/auth';
-import type Store from '@ember-data/store';
 
 /**
  * @module NamespacePicker
@@ -28,11 +28,11 @@ import type Store from '@ember-data/store';
  * <NamespacePicker class="hds-side-nav-hide-when-minimized" />
  */
 export default class NamespacePicker extends Component {
+  @service declare api: ApiService;
   @service declare auth: AuthService;
   @service declare capabilities: CapabilitiesService;
   @service declare namespace: NamespaceService;
   @service declare router: Router;
-  @service declare store: Store;
 
   // Load 200 namespaces in the namespace picker at a time
   @tracked batchSize = 200;
@@ -150,7 +150,11 @@ export default class NamespacePicker extends Component {
       await this.namespace?.findNamespacesForUser?.perform();
       this.errorLoadingNamespaces = '';
     } catch (error) {
-      this.errorLoadingNamespaces = errorMessage(error);
+      // A cancelled task (dropped or torn down with the component) is not a load failure,
+      // and the component or its owner may already be destroyed.
+      if (didCancel(error)) return;
+      const { message } = await this.api.parseError(error);
+      this.errorLoadingNamespaces = message;
     }
   }
 

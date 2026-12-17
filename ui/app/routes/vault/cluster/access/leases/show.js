@@ -34,7 +34,7 @@ export default class LeasesShowRoute extends Route {
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status !== undefined) {
-        error.httpStatus = status;
+        error.status = status;
       }
       throw error;
     }
@@ -60,6 +60,11 @@ export default class LeasesShowRoute extends Route {
       capabilities: model.capabilities,
       baseKey: { id: leaseId },
     });
+  }
+
+  resetController(controller, isExiting) {
+    // The controller outlives the route, but the picker is recreated empty on the next visit.
+    if (isExiting) controller.set('increment', null);
   }
 
   @action

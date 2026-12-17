@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -118,9 +119,20 @@ func STSLoginEndpoint(ctx context.Context, region string) (string, error) {
 	return strings.TrimRight(regional, "/") + "/", nil
 }
 
+var labelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
 // STSRegionalEndpoint resolves the regional STS endpoint URL for the given region
 // using the AWS SDK v2 endpoint resolver, accounting for non-default partitions.
 func STSRegionalEndpoint(ctx context.Context, region string) (string, error) {
+	// Ensure the region doesn't contain anything funny. We don't want to hardcode valid
+	// regions in case amazon adds a new one. It would be great if amazon did this
+	// validation themselves in library (they used to!).
+	//
+	// This check only ensures that the region is a valid host label.
+	if !labelPattern.MatchString(region) {
+		return "", fmt.Errorf("invalid AWS region: %q", region)
+	}
+
 	resolver := sts.NewDefaultEndpointResolverV2()
 	resolvedEndpoint, err := resolver.ResolveEndpoint(ctx, sts.EndpointParameters{
 		Region:            awsv2.String(region),

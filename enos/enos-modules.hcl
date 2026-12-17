@@ -463,6 +463,10 @@ module "vault_verify_billing_start_date" {
   vault_cluster_addr_port = global.ports["vault_cluster"]["port"]
 }
 
+module "vault_apply_ent_license" {
+  source = "./modules/vault_apply_ent_license"
+}
+
 module "vault_update_license_ibm" {
   source = "./modules/vault_update_license_ibm"
 }

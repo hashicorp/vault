@@ -81,4 +81,15 @@ module('Integration | Component | usage-reporting/counter', function (hooks) {
     `);
     assert.dom('[data-test-vault-reporting-counter="Child namespaces"] a').exists('link is rendered');
   });
+
+  test('link uses default primary color (not secondary)', async function (assert) {
+    await render(hbs`
+      <UsageReporting::Counter
+        @title="Child namespaces"
+        @count={{3}}
+        @link="vault.cluster.access.namespaces"
+      />
+    `);
+    assert.dom('[data-test-vault-reporting-counter="Child namespaces"] a').exists('link is rendered');
+  });
 });

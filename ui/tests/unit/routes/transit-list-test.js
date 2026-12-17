@@ -20,20 +20,18 @@ module('Unit | Route | transit list', function (hooks) {
     sinon.stub(this.route, 'paramsFor').returns({ backend: 'transit-manual' });
     sinon.stub(this.route, 'modelFor').returns({ engineType: 'transit' });
     sinon.stub(this.route, 'secretParam').returns('');
-    this.legacyQuery = sinon.stub(this.owner.lookup('service:pagination'), 'lazyPaginatedQuery');
     sinon.stub(this.owner.lookup('service:capabilities'), 'fetch').resolves({
       'transit-manual/keys/aes-key': { canRead: true, canUpdate: true },
       'transit-manual/keys/signing-key': { canRead: true, canUpdate: false },
     });
   });
 
-  test('existing keys are listed without the removed Ember Data adapter', async function (assert) {
+  test('existing keys are listed from the API service', async function (assert) {
     const { secrets } = await this.route.model({ page: 1 });
     assert.true(
       this.list.calledWithExactly('transit-manual', SecretsApiTransitListKeysListEnum.TRUE),
       'lists keys at the Transit endpoint'
     );
-    assert.false(this.legacyQuery.called, 'does not query the removed model');
     assert.deepEqual(
       secrets.map(({ id }) => id),
       ['aes-key', 'signing-key'],

@@ -2379,6 +2379,8 @@ func (c *Core) unsealInternal(ctx context.Context, masterKey []byte) error {
 		}
 
 		c.standby = false
+
+		c.entStartSecureHubConnect(ctx)
 	} else {
 		// Populate the metric sink cluster name from the barrier now that it is
 		// unsealed. This ensures standby nodes emit metrics with the correct
@@ -2989,6 +2991,7 @@ func buildUnsealSetupFunctionSlice(c *Core, isActive bool) []func(context.Contex
 			if c.identityStore == nil {
 				return nil
 			}
+			c.identityStore.startEntityMetadataLoad(ctx)
 			return c.identityStore.loadArtifacts(ctx, isActive)
 		})
 		setupFunctions = append(setupFunctions, func(ctx context.Context) error {
@@ -3329,6 +3332,7 @@ func (c *Core) preSeal() error {
 	}
 
 	if c.identityStore != nil {
+		c.identityStore.stopEntityMetadataLoad()
 		c.identityStore.stopSCIMDeletingClientCleanup()
 	}
 

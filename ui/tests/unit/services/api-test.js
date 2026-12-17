@@ -7,7 +7,7 @@ import { module, test } from 'qunit';
 import { setupTest } from 'ember-qunit';
 import sinon from 'sinon';
 import config from 'vault/config/environment';
-import { RequiredError } from '@hashicorp/vault-client-typescript';
+import { RequiredError, ResponseError } from '@hashicorp/vault-client-typescript';
 import { getErrorResponse } from 'vault/tests/helpers/api/error-response';
 
 module('Unit | Service | api', function (hooks) {
@@ -239,6 +239,18 @@ module('Unit | Service | api', function (hooks) {
       assert.deepEqual(await response.json(), { data: { ok: true } }, 'the raw response is returned');
     });
 
+    test('it sends binary bodies unchanged and forwards the abort signal', async function (assert) {
+      this.respond(undefined, 204);
+      const blob = new Blob(['snapshot'], { type: 'application/gzip' });
+      const { signal } = new AbortController();
+      await this.apiService.request.post('/sys/storage/raft/snapshot', blob, undefined, signal);
+
+      const [, init] = this.fetch.lastCall.args;
+      assert.strictEqual(init.body, blob, 'blob body is not serialized');
+      assert.strictEqual(init.signal, signal, 'abort signal is passed to fetch');
+      assert.false(new Headers(init.headers).has('Content-Type'), 'content type is left to the browser');
+    });
+
     test('it keeps headers passed by the caller', async function (assert) {
       this.respond({ data: {} });
       await this.apiService.request.put('/sys/unseal', { key: 'k' }, { 'X-Vault-Namespace': '' });
@@ -330,6 +342,18 @@ module('Unit | Service | api', function (hooks) {
       const fallback = 'Everything is broken, sorry';
       e = await this.apiService.parseError('some random error', fallback);
       assert.strictEqual(e.message, fallback, 'Returns custom fallback');
+    });
+
+    test('it should tolerate empty and non-JSON error bodies', async function (assert) {
+      const response = { status: 502, url: `${document.location.origin}/v1/sys/init` };
+      for (const body of [Promise.reject(new SyntaxError('Unexpected token <')), Promise.resolve(null)]) {
+        const res = { ...response, json: () => body };
+        const error = new ResponseError({ ...res, clone: () => res });
+        const { status, message, path } = await this.apiService.parseError(error, 'Request failed');
+        assert.strictEqual(status, 502, 'status is kept');
+        assert.strictEqual(message, 'Request failed', 'fallback message is used');
+        assert.strictEqual(path, '/v1/sys/init', 'path is kept');
+      }
     });
 
     test('it should return status', async function (assert) {

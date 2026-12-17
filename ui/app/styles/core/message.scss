@@ -40,7 +40,7 @@
     margin-top: size_variables.$spacing-4;
   }
 
-  // message types, see message-types.js
+  // message types
   &.is-danger {
     background: var(--token-color-surface-critical);
     border: 1px solid var(--token-color-palette-red-50);

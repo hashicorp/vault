@@ -12,7 +12,6 @@ import { task } from 'ember-concurrency';
 import { parseCertificate } from 'vault/utils/parse-pki-cert';
 import PkiConfigGenerateForm from 'vault/forms/secrets/pki/config/generate';
 import { toLabel } from 'core/helpers/to-label';
-import errorMessage from 'vault/utils/error-message';
 import timestamp from 'core/utils/timestamp';
 
 import type RouterService from '@ember/routing/router';
@@ -156,7 +155,11 @@ export default class PagePkiIssuerRotateRootComponent extends Component<Args> {
       this.download.miscExtension(filename, content as string, format as keyof Extensions);
       this.flashMessages.info(`Downloading ${filename}`);
     } catch (error) {
-      this.flashMessages.danger(errorMessage(error, 'There was a problem downloading. Please try again.'));
+      const { message } = await this.api.parseError(
+        error,
+        'There was a problem downloading. Please try again.'
+      );
+      this.flashMessages.danger(message);
     }
   }
 

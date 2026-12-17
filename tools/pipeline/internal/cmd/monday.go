@@ -8,12 +8,11 @@ import (
 	"os"
 
 	"github.com/hashicorp/vault/tools/pipeline/internal/pkg/monday"
-	graphql "github.com/hasura/go-graphql-client"
 	"github.com/spf13/cobra"
 )
 
 var mondayCmdState = &struct {
-	client *graphql.Client
+	client *monday.Client
 }{}
 
 func newMondayCmd() *cobra.Command {
@@ -38,9 +37,13 @@ func newMondayCmd() *cobra.Command {
 	mondayCmd.AddCommand(newMondayCreateBoardCmd())
 	mondayCmd.AddCommand(newMondayCreateItemCmd())
 	mondayCmd.AddCommand(newMondayCreateSubitemCmd())
+	mondayCmd.AddCommand(newMondayDeleteItemCmd())
 	mondayCmd.AddCommand(newMondayDuplicateBoardCmd())
 	mondayCmd.AddCommand(newMondayUpdateItemCmd())
+	mondayCmd.AddCommand(newMondayGetBoardCmd())
+	mondayCmd.AddCommand(newMondayGetItemCmd())
 	mondayCmd.AddCommand(newMondayGetItemIDCmd())
+	mondayCmd.AddCommand(newMondayListItemsCmd())
 
 	return mondayCmd
 }

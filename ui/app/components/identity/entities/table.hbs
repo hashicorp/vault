@@ -141,6 +141,7 @@
               data-test-popup-menu="edit"
               @route="vault.cluster.access.identity.entities.edit"
               @model={{data.entity.id}}
+              @query={{hash from="list"}}
               @icon="edit"
             >Edit entity</dd.Interactive>
           {{/if}}

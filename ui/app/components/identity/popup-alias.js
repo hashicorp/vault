@@ -7,7 +7,6 @@ import Component from '@glimmer/component';
 import { service } from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
-import errorMessage from 'vault/utils/error-message';
 
 export default class IdentityPopupAlias extends Component {
   @service flashMessages;
@@ -20,12 +19,12 @@ export default class IdentityPopupAlias extends Component {
     this.router.transitionTo(`vault.cluster.access.identity.${itemType}.aliases.index`);
     this.flashMessages.success(`Successfully deleted alias: ${name}`);
   }
-  onError(err, name) {
+  async onError(err, name) {
     if (this.args.onError) {
       this.args.onError();
     }
-    const error = errorMessage(err);
-    this.flashMessages.danger(`There was a problem deleting alias: ${name} - ${error}`);
+    const { message } = await this.api.parseError(err);
+    this.flashMessages.danger(`There was a problem deleting alias: ${name} - ${message}`);
   }
 
   @action
@@ -37,7 +36,7 @@ export default class IdentityPopupAlias extends Component {
       await this.api.identity[methodType](id);
       this.onSuccess(identityType, name);
     } catch (e) {
-      this.onError(e, name);
+      await this.onError(e, name);
     }
   }
 }

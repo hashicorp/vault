@@ -179,6 +179,12 @@ func parseTemplateCertificate(certificate x509.Certificate, useExistingKey bool,
 	} else {
 		templateData["key_type"] = certutil.GetKeyType(certificate.PublicKeyAlgorithm.String())
 		templateData["key_bits"] = certutil.FindBitLength(certificate.PublicKey)
+		// Without this the new key would get the API default of ml-dsa-44, no
+		// matter which parameter set the template's key uses. Other key types
+		// have no parameter set, so nothing is sent for them.
+		if parameterSet := certutil.GetMLDSAParameterSet(certificate.PublicKey); parameterSet != "" {
+			templateData["parameter_set"] = string(parameterSet)
+		}
 	}
 
 	return templateData, nil

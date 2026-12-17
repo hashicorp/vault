@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -27,8 +25,6 @@ type CreateSubitemReq struct {
 	// sub-item board's status column. Optional: when empty, behavior is
 	// unchanged and the status stays blank.
 	Status string
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // CreateSubitemRes is the result of a CreateSubitemReq.
@@ -43,7 +39,7 @@ type CreateSubitemRes struct {
 //
 // create_subitem is not idempotent: if a server error is returned after
 // Monday.com has already created the sub-item, a retry can create a duplicate.
-func (r *CreateSubitemReq) Run(ctx context.Context, client *graphql.Client) (*CreateSubitemRes, error) {
+func (r *CreateSubitemReq) Run(ctx context.Context, client *Client) (*CreateSubitemRes, error) {
 	slog.Default().DebugContext(ctx, "Creating Monday board subitem",
 		slog.String("parent_item_id", r.ParentItemID),
 		slog.String("item_name", r.ItemName),
@@ -64,29 +60,11 @@ func (r *CreateSubitemReq) Run(ctx context.Context, client *graphql.Client) (*Cr
 		"columnValues": statusColumnValues(r.Status),
 	}
 
-	var res *CreateSubitemRes
-	err := retry.Do(
-		func() error {
-			if err := client.Mutate(ctx, &mutation, vars); err != nil {
-				slog.Default().DebugContext(ctx, "create_subitem mutation failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			res = &CreateSubitemRes{
-				SubitemID: mutation.CreateSubitem.ID,
-			}
-			return nil
-		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
-	)
-	if err != nil {
+	if err := client.Mutate(ctx, createPolicy, &mutation, vars); err != nil {
 		return nil, fmt.Errorf("create_subitem mutation: %w", err)
+	}
+	res := &CreateSubitemRes{
+		SubitemID: mutation.CreateSubitem.ID,
 	}
 
 	slog.Default().DebugContext(ctx, "Monday board subitem created",

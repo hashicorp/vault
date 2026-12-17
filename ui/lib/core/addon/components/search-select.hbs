@@ -4,8 +4,8 @@
 }}
 
 <div
-  {{did-insert (perform this.fetchOptions)}}
-  {{did-update (perform this.fetchOptions) (or @options @models)}}
+  {{did-insert this.setDropdownOptions}}
+  {{did-update this.setDropdownOptions @options @fallbackComponent @disallowNewItems}}
   id={{this.effectiveId}}
   class="field search-select {{if @displayInherit 'display-inherit'}}"
   data-test-component="search-select"

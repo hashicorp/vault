@@ -126,7 +126,7 @@ require (
 	github.com/hashicorp/go-raftchunking v0.6.3-0.20191002164813-7e9e8525653a
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/hashicorp/go-rootcerts v1.0.2
-	github.com/hashicorp/go-secure-stdlib/awsutil/v2 v2.1.3
+	github.com/hashicorp/go-secure-stdlib/awsutil/v2 v2.1.4
 	github.com/hashicorp/go-secure-stdlib/base62 v0.1.2
 	github.com/hashicorp/go-secure-stdlib/gatedwriter v0.1.1
 	github.com/hashicorp/go-secure-stdlib/mlock v0.1.4-0.20261005181433-49bfb1561b96
@@ -153,14 +153,14 @@ require (
 	github.com/hashicorp/raft-wal v0.4.2
 	github.com/hashicorp/vault-envelope-encryption-sdk v0.1.1
 	github.com/hashicorp/vault-hcp-lib v0.0.0-20250306185756-615fe2449b16
-	github.com/hashicorp/vault-plugin-auth-alicloud v0.24.1
+	github.com/hashicorp/vault-plugin-auth-alicloud v0.24.2
 	github.com/hashicorp/vault-plugin-auth-azure v0.25.2
-	github.com/hashicorp/vault-plugin-auth-cf v0.24.1
-	github.com/hashicorp/vault-plugin-auth-gcp v0.24.2
-	github.com/hashicorp/vault-plugin-auth-jwt v0.27.2
-	github.com/hashicorp/vault-plugin-auth-kerberos v0.18.1
+	github.com/hashicorp/vault-plugin-auth-cf v0.24.2
+	github.com/hashicorp/vault-plugin-auth-gcp v0.24.3
+	github.com/hashicorp/vault-plugin-auth-jwt v0.27.4
+	github.com/hashicorp/vault-plugin-auth-kerberos v0.18.2
 	github.com/hashicorp/vault-plugin-auth-kubernetes v0.25.1
-	github.com/hashicorp/vault-plugin-auth-oci v0.22.1
+	github.com/hashicorp/vault-plugin-auth-oci v0.22.2
 	github.com/hashicorp/vault-plugin-database-couchbase v0.17.1
 	github.com/hashicorp/vault-plugin-database-elasticsearch v0.21.1
 	github.com/hashicorp/vault-plugin-database-mongodbatlas v0.18.1
@@ -232,9 +232,9 @@ require (
 	go.mongodb.org/atlas v0.38.0
 	go.mongodb.org/mongo-driver v1.17.9
 	go.opencensus.io v0.24.0
-	go.opentelemetry.io/otel v1.46.0
-	go.opentelemetry.io/otel/sdk v1.45.0
-	go.opentelemetry.io/otel/trace v1.46.0
+	go.opentelemetry.io/otel v1.47.0
+	go.opentelemetry.io/otel/sdk v1.47.0
+	go.opentelemetry.io/otel/trace v1.47.0
 	go.uber.org/atomic v1.12.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/exp v0.0.0-20260709172345-9ea1abe57597
@@ -530,7 +530,7 @@ require (
 	github.com/prometheus/client_model v0.6.2 // indirect
 	github.com/prometheus/common v0.70.1 // indirect
 	github.com/prometheus/procfs v0.21.1 // indirect
-	github.com/rogpeppe/go-internal v1.14.1 // indirect
+	github.com/rogpeppe/go-internal v1.15.0 // indirect
 	github.com/segmentio/fasthash v1.0.3 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.2 // indirect
 	github.com/shopspring/decimal v1.4.0 // indirect
@@ -567,12 +567,13 @@ require (
 	github.com/zclconf/go-cty v1.19.0 // indirect
 	github.com/zeebo/xxh3 v1.0.2 // indirect
 	go.etcd.io/etcd/api/v3 v3.7.1 // indirect
-	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
+	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.45.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.70.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.70.0 // indirect
-	go.opentelemetry.io/otel/metric v1.46.0 // indirect
-	go.opentelemetry.io/otel/sdk/metric v1.45.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect

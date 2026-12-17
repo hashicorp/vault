@@ -260,7 +260,11 @@ export default class ApiService extends Service {
         // instances where an error is thrown multiple times could result in the body already being read
         // this will result in a readable stream failure and we can't parse the body
         // to avoid this, clone the response so we can access the body consistently
-        const error = (await e.response.clone().json()) as ApiErrorResponse;
+        // proxies and some endpoints respond with an empty or non-JSON body, keep the status and use the fallback message
+        const error = ((await e.response
+          .clone()
+          .json()
+          .catch(() => ({}))) ?? {}) as ApiErrorResponse;
         // typically the Vault API error response looks like { errors: ['some error message'] }
         // but sometimes (eg RespondWithStatusCode) it's { data: { error: 'some error message' } }
         const errors = error.data?.error && !error.errors ? [error.data.error] : error.errors;
@@ -334,15 +338,30 @@ export default class ApiService extends Service {
   // this should only be used in cases where it's not possible to use the client
   // Runs the same middleware as the generated client so raw requests also get control group unwrapping and detection,
   // response warnings and last-fetch tracking, not just headers.
-  private async rawRequest(path: string, method: HTTPMethod, body?: unknown, headers?: HeadersInit) {
+  private async rawRequest(
+    path: string,
+    method: HTTPMethod,
+    body?: unknown,
+    headers?: HeadersInit,
+    signal?: AbortSignal
+  ) {
     let url = `${this.configuration.basePath}${path.charAt(0) === '/' ? path : `/${path}`}`;
     let init: RequestInit = { method };
 
     if (body) {
-      init.body = JSON.stringify(body);
+      // binary and form bodies are sent unchanged so the browser sets the correct content type
+      const isRawBody =
+        body instanceof Blob ||
+        body instanceof ArrayBuffer ||
+        ArrayBuffer.isView(body) ||
+        body instanceof FormData;
+      init.body = isRawBody ? (body as BodyInit) : JSON.stringify(body);
     }
     if (headers) {
       init.headers = headers;
+    }
+    if (signal) {
+      init.signal = signal;
     }
 
     const fetch = this.configuration.fetchApi as FetchAPI;
@@ -368,8 +387,8 @@ export default class ApiService extends Service {
   }
   request = {
     get: (path: string, headers?: HeadersInit) => this.rawRequest(path, 'GET', undefined, headers),
-    post: (path: string, body?: unknown, headers?: HeadersInit) =>
-      this.rawRequest(path, 'POST', body, headers),
+    post: (path: string, body?: unknown, headers?: HeadersInit, signal?: AbortSignal) =>
+      this.rawRequest(path, 'POST', body, headers, signal),
     put: (path: string, body?: unknown, headers?: HeadersInit) => this.rawRequest(path, 'PUT', body, headers),
     patch: (path: string, body?: unknown, headers?: HeadersInit) =>
       this.rawRequest(path, 'PATCH', body, headers),

@@ -108,7 +108,7 @@ export default class ClientsCountsRoute extends Route {
         } else {
           // re-throw if not a permissions error
           throw {
-            httpStatus: status,
+            status,
             path,
             message: response?.message,
             errors: response?.errors || [],

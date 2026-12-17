@@ -1,0 +1,3 @@
+```release-note:improvement
+core: Update go.opentelemetry.io/otel to fix security vulnerabilites GO-2026-6974, GO-2026-6975, and GHSA-q7gw-24fr-5p69.
+```

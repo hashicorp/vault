@@ -8,7 +8,6 @@ import { action } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
 import Component from '@glimmer/component';
 import { WIZARD_ID_MAP } from 'vault/utils/constants/wizard';
-import errorMessage from 'vault/utils/error-message';
 import { PolicyTypes } from 'core/utils/code-generators/policy';
 import { INTRO_REOPEN_CLICKED } from 'vault/utils/analytic-events';
 
@@ -143,7 +142,7 @@ export default class PagePoliciesComponent extends Component<Args> {
       // Call the refresh method to update the list
       this.refreshPolicyList();
     } catch (error) {
-      const message = errorMessage(error);
+      const { message } = await this.api.parseError(error);
       this.flashMessages.danger(message);
     }
     this.policyToDelete = null;

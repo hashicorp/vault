@@ -135,4 +135,56 @@ module('Unit | Service | auth', function (hooks) {
       assert.deepEqual(await this.service.lookupTokenData('my-token', true, data), data);
     });
   });
+
+  module('stale sessions', function (hooks) {
+    hooks.beforeEach(function () {
+      this.service.setCluster('1');
+      this.service.setTokenData('vault-userpass☃1', { token: 'old-token' });
+      this.service.setTokenData('vault-okta☃1', { token: '' });
+      this.service.setTokenData('vault-okta☃2', { token: 'other-cluster' });
+      this.service.set('tokens', this.service.getTokensFromStorage());
+    });
+
+    hooks.afterEach(function () {
+      this.service.getTokensFromStorage().forEach((key) => this.service.removeTokenData(key));
+    });
+
+    test('#clearClusterSessions removes every session for the active cluster only', function (assert) {
+      assert.strictEqual(this.service.currentTokenName, 'vault-userpass☃1', 'first stored entry is used');
+      this.service.clearClusterSessions();
+      assert.deepEqual(this.service.tokens, ['vault-okta☃2'], 'only the other cluster session remains');
+      assert.strictEqual(this.service.currentToken, null, 'there is no current token');
+    });
+
+    test('#clearClusterSessions does not remove sessions of clusters whose id contains the active id', function (assert) {
+      this.service.setTokenData('vault-okta☃11', { token: 'cluster-11' });
+      this.service.set('tokens', this.service.getTokensFromStorage());
+      this.service.clearClusterSessions();
+      assert.deepEqual(
+        this.service.tokens.sort(),
+        ['vault-okta☃11', 'vault-okta☃2'],
+        'cluster 11 and 2 sessions remain'
+      );
+    });
+
+    test('currentTokenName prefers the most recent login', function (assert) {
+      this.service.setTokenData('vault-userpass☃1', { token: 'old-token', loggedInAt: 100 });
+      this.service.setTokenData('vault-ldap☃1', { token: 'new-token', loggedInAt: 200 });
+      this.service.set('tokens', this.service.getTokensFromStorage());
+      assert.strictEqual(this.service.currentTokenName, 'vault-ldap☃1', 'newest session is used');
+      assert.strictEqual(this.service.currentToken, 'new-token');
+    });
+
+    test('#persistAuthData drops other sessions for the cluster and keeps other clusters', async function (assert) {
+      const data = { token: 'fresh', authMethodType: 'userpass', policies: ['default'], ttl: 60 };
+      sinon.stub(this.service, 'lookupTokenData').resolves({ displayName: 'u', namespacePath: '' });
+      await this.service.persistAuthData('1', data);
+      assert.deepEqual(
+        [...this.service.tokens].sort(),
+        ['vault-okta☃2', 'vault-userpass☃1'],
+        'stale sessions for cluster 1 are removed'
+      );
+      assert.strictEqual(this.service.currentToken, 'fresh', 'the new session is current');
+    });
+  });
 });

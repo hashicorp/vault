@@ -2726,6 +2726,8 @@ listener "tcp" {
 	})
 }
 
+// TestAgent_Quit verifies the quit endpoint honors its listener configuration,
+// including the request header required for SSRF protection.
 func TestAgent_Quit(t *testing.T) {
 	//----------------------------------------------------
 	// Start the server and agent
@@ -2765,6 +2767,7 @@ listener "tcp" {
 listener "tcp" {
 	address = "%s"
 	tls_disable = true
+	require_request_header = true
 	agent_api {
 		enable_quit = true
 	}
@@ -2816,6 +2819,27 @@ cache {}
 		t.Fatal(err)
 	}
 
+	headers := client.Headers()
+	for _, values := range [][]string{nil, {""}, {"false"}, {"bogus"}, {"true", "true"}} {
+		delete(headers, consts.RequestHeaderName)
+		if values != nil {
+			headers[consts.RequestHeaderName] = values
+		}
+		client.SetHeaders(headers)
+		resp, err = client.RawRequest(client.NewRequest(http.MethodPost, "/agent/v1/quit"))
+		require.Error(t, err, "quit must reject header values %q", values)
+		require.NotNil(t, resp, "rejected quit must return an HTTP response")
+		require.Equal(t, http.StatusPreconditionFailed, resp.StatusCode, "quit must reject header values %q", values)
+
+		select {
+		case <-cmd.ShutdownCh:
+			t.Fatalf("agent shut down with invalid header values %q", values)
+		default:
+		}
+	}
+
+	headers[consts.RequestHeaderName] = []string{"true"}
+	client.SetHeaders(headers)
 	_, err = client.RawRequest(client.NewRequest(http.MethodPost, "/agent/v1/quit"))
 	if err != nil {
 		t.Fatalf("unexpected error: %s", err)
@@ -2828,6 +2852,120 @@ cache {}
 	}
 
 	wg.Wait()
+}
+
+// TestAgent_CacheClearRequireRequestHeader verifies the cache-clear endpoint
+// requires the configured request header.
+func TestAgent_CacheClearRequireRequestHeader(t *testing.T) {
+	t.Parallel()
+
+	_, cmd, control := testAgentCommand(t, nil, nil)
+	testCacheClearRequireRequestHeader(t, consts.AgentPathCacheClear, cmd.Run, cmd.ShutdownCh, control.StartedCh)
+}
+
+func testCacheClearRequireRequestHeader(
+	t *testing.T,
+	cacheClearPath string,
+	run func([]string) int,
+	shutdownCh chan struct{},
+	startedCh <-chan struct{},
+) {
+	t.Helper()
+
+	cluster := minimal.NewTestSoloCluster(t, &vault.CoreConfig{
+		LogicalBackends: map[string]logical.Factory{
+			"kv": vault.LeasedPassthroughBackendFactory,
+		},
+	})
+	serverClient := cluster.Cores[0].Client
+	require.NoError(t, serverClient.Sys().Mount("kv", &api.MountInput{Type: "kv"}))
+	_, err := serverClient.Logical().Write("kv/foo", map[string]interface{}{
+		"value": "bar",
+		"ttl":   "1h",
+	})
+	require.NoError(t, err)
+
+	addr := generateListenerAddress(t)
+	config := fmt.Sprintf(`
+vault {
+	address = "%s"
+	tls_skip_verify = true
+}
+listener "tcp" {
+	address = "%s"
+	tls_disable = true
+	require_request_header = true
+}
+cache {}
+`, serverClient.Address(), addr)
+	configPath := makeTempFile(t, "config.hcl", config)
+
+	doneCh := make(chan int, 1)
+	go func() {
+		doneCh <- run([]string{"-config", configPath, "-address", serverClient.Address()})
+	}()
+	t.Cleanup(func() {
+		close(shutdownCh)
+		select {
+		case code := <-doneCh:
+			require.Zero(t, code, "command should shut down successfully")
+		case <-time.After(10 * time.Second):
+			t.Error("timed out waiting for command shutdown")
+		}
+	})
+	select {
+	case <-startedCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for command startup")
+	}
+
+	client, err := serverClient.Clone()
+	require.NoError(t, err)
+	require.NoError(t, client.SetAddress("http://"+addr))
+	client.SetToken(serverClient.Token())
+	token, err := client.Auth().Token().CreateOrphan(&api.TokenCreateRequest{
+		Policies: []string{"root"},
+		TTL:      "1h",
+	})
+	require.NoError(t, err)
+	client.SetToken(token.Auth.ClientToken)
+
+	readCacheStatus := func() string {
+		resp, err := client.RawRequest(client.NewRequest(http.MethodGet, "/v1/kv/foo"))
+		require.NoError(t, err)
+		defer func() {
+			require.NoError(t, resp.Body.Close())
+		}()
+		return resp.Header.Get("X-Cache")
+	}
+
+	readCacheStatus()
+	require.Equal(t, "HIT", readCacheStatus(), "secret must be cached before clearing")
+
+	clearCache := func(requestHeader string) int {
+		req, err := http.NewRequest(http.MethodPost, "http://"+addr+cacheClearPath,
+			strings.NewReader(`{"type":"request_path","value":"/v1/kv/foo"}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		if requestHeader != "" {
+			req.Header.Set(consts.RequestHeaderName, requestHeader)
+		}
+
+		clearResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		require.NoError(t, err)
+		defer func() {
+			require.NoError(t, clearResp.Body.Close())
+		}()
+		return clearResp.StatusCode
+	}
+
+	require.Equal(t, http.StatusPreconditionFailed, clearCache(""), "cache clear without the required header must be rejected")
+	require.Equal(t, "HIT", readCacheStatus(), "rejected clear must preserve the cache")
+
+	require.Equal(t, http.StatusOK, clearCache("true"), "cache clear with the required header must succeed")
+	require.Eventually(t, func() bool {
+		return readCacheStatus() == "MISS"
+	}, 5*time.Second, 50*time.Millisecond, "permitted clear must evict the cached secret")
 }
 
 // TestAgent_NonTLSListener_SIGHUP tests giving a SIGHUP signal to a listener

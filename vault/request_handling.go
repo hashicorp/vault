@@ -272,10 +272,10 @@ func (c *Core) fetchACLTokenEntryAndEntity(ctx context.Context, req *logical.Req
 		}
 
 		if !isValidEnterpriseJwt {
-			// currently only internal error and error missing from agent registration required have dedicated
+			// currently only internal errors and agent registration errors have dedicated
 			// error body and http code, everything else gets normalize into "permission denied" with http code 403
 			// when reaching back to client
-			if errors.Is(err, ErrInternalError) || errors.Is(err, ErrAgentRegistrationRequired) {
+			if errors.Is(err, ErrInternalError) || errors.Is(err, ErrAgentRegistrationRequired) || errors.Is(err, ErrAgentRegistrationNotUsable) {
 				return nil, nil, nil, nil, err
 			}
 			return nil, nil, nil, nil, logical.ErrPermissionDenied
@@ -768,6 +768,11 @@ func (c *Core) CheckToken(ctx context.Context, req *logical.Request, unauth bool
 		if err != nil {
 			return auth, te, err
 		}
+	}
+
+	// only update the JWT's entity metadata if the JWT has been authenticated by vault
+	if !unauth && req.OAuthJwtValidated && te != nil && entity != nil {
+		c.recordEntityActivityOAuthJWT(te, entity.ID, req.ActorEntityID)
 	}
 	return auth, te, nil
 }
@@ -1790,7 +1795,7 @@ func (c *Core) handleRequest(ctx context.Context, req *logical.Request) (retResp
 			return nil, auth, retErr
 		}
 
-		_, identityPolicies, err := c.fetchEntityAndDerivedPolicies(ctx, tokenNS, resp.Auth.EntityID, false)
+		entity, identityPolicies, err := c.fetchEntityAndDerivedPolicies(ctx, tokenNS, resp.Auth.EntityID, false)
 		if err != nil {
 			// Best-effort clean up on error, so we log the cleanup error as a
 			// warning but still return as internal error.
@@ -1842,6 +1847,10 @@ func (c *Core) handleRequest(ctx context.Context, req *logical.Request) (retResp
 					leaseGenerated = true
 				}
 			}
+		}
+		// Tracking token expiration timestamp metadata across token creation and renewal
+		if entity != nil {
+			c.identityStore.recordEntityActivity(entity.ID, entity.NamespaceID, time.Time{}, resp.Auth.ExpirationTime())
 		}
 
 		// We do these later since it's not meaningful for backends/expmgr to
@@ -2798,6 +2807,10 @@ func (c *Core) LoginCreateToken(ctx context.Context, ns *namespace.Namespace, re
 		return false, nil, err
 	default:
 		return false, logical.ErrorResponse(err.Error()), logical.ErrInvalidRequest
+	}
+
+	if entity != nil {
+		c.identityStore.recordEntityActivity(entity.ID, entity.NamespaceID, time.Now(), auth.ExpirationTime())
 	}
 
 	auth.IdentityPolicies = policyutil.SanitizePolicies(identityPolicies[ns.ID], policyutil.DoNotAddDefaultPolicy)

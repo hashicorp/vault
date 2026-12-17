@@ -40,12 +40,12 @@ runs:
         key: ${{ steps.ui-hash.outputs.cache-key }}
     - name: Set up node
       if: ${{ steps.cache-ui-assets.outputs.cache-hit != 'true' }}
-      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version-file: ui/package.json
     - name: Install PNPM
       if: ${{ steps.cache-ui-assets.outputs.cache-hit != 'true' }}
-      uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       with:
         run_install: false
         package_json_file: "./ui/package.json"
