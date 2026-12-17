@@ -253,6 +253,10 @@ export default Service.extend({
     const currentNamespace = this.namespaceService.path || '';
     // Only pull out the necessary data
     const { authMethodType, authMountPath, entityId, policies, renewable, token, ttl } = authResponseData;
+    // storing an entry without a token would log the user out and shadow later logins
+    if (!token) {
+      throw new Error(`The ${authMethodType} login response did not include a token.`);
+    }
 
     // Lookup token for additional data that may be missing from the method's login response
     const { displayName, expireTime, namespacePath } = await this.lookupTokenData(token, !!currentNamespace, {

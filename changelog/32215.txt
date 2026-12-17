@@ -1,0 +1,3 @@
+```release-note:bug
+auth/okta: Fix web UI sign-in with the Okta auth method discarding the issued token and logging the user out immediately.
+```
