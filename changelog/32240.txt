@@ -1,0 +1,3 @@
+```release-note:improvement
+core/raft: Add a warning to the seal status of a node that is joining a raft cluster while it finishes unsealing in the background, instead of only reporting it as sealed with no unseal progress.
+```

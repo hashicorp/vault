@@ -1405,6 +1405,53 @@ func TestRaft_Join_InitStatus(t *testing.T) {
 	}
 }
 
+// TestRaft_Join_UnsealStatusWarning verifies that a node which is joining a raft
+// cluster explains, in the response to the final unseal key and in its seal
+// status, why it still reports as sealed while it finishes unsealing in the
+// background, and that the warning goes away once the node is unsealed.
+func TestRaft_Join_UnsealStatusWarning(t *testing.T) {
+	t.Parallel()
+
+	cluster, _ := raftCluster(t, &RaftClusterOpts{
+		InmemCluster:         true,
+		DisableFollowerJoins: true,
+	})
+
+	leaderCore := cluster.Cores[0]
+	client := cluster.Cores[1].Client
+
+	// A sealed node that has not been given its unseal key has nothing to explain.
+	status, err := client.Sys().SealStatus()
+	require.NoError(t, err)
+	require.True(t, status.Sealed)
+	require.Empty(t, status.Warnings)
+
+	joinResp, err := client.Sys().RaftJoin(&api.RaftJoinRequest{
+		LeaderAPIAddr: leaderCore.Client.Address(),
+		LeaderCACert:  string(cluster.CACertPEM),
+	})
+	require.NoError(t, err)
+	require.True(t, joinResp.Joined)
+
+	// The unseal completes in the background, so the response to the final
+	// key may still report the node as sealed. When it does, it must say why.
+	for _, key := range cluster.BarrierKeys {
+		status, err = client.Sys().Unseal(base64.StdEncoding.EncodeToString(key))
+		require.NoError(t, err)
+	}
+	if status.Sealed {
+		require.Equal(t, 0, status.Progress)
+		require.Len(t, status.Warnings, 1)
+		require.Contains(t, status.Warnings[0], "joining a raft cluster")
+	}
+
+	require.Eventually(t, func() bool {
+		status, err = client.Sys().SealStatus()
+		return err == nil && !status.Sealed
+	}, 30*time.Second, 100*time.Millisecond, "joining node did not unseal")
+	require.Empty(t, status.Warnings)
+}
+
 // TestRaft_Join_DoesNotForwardEnvironmentCredentials verifies that an
 // unauthenticated join cannot send process credentials to a caller-selected leader.
 func TestRaft_Join_DoesNotForwardEnvironmentCredentials(t *testing.T) {
