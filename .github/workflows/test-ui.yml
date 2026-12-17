@@ -100,6 +100,12 @@ jobs:
         uses: ./.github/actions/set-up-pnpm
       - name: Build Ember Test Bundle
         working-directory: ./ui
+        env:
+          # Cap broccoli-babel-transpiler worker_threads per pool. Without JOBS,
+          # each of the 3 babel transpiler pools defaults to os.cpus().length
+          # (48–96 V8 workers in one process on 16–32 core runners), exhausting
+          # Linux vm.max_map_count and triggering ERR_WORKER_OUT_OF_MEMORY.
+          JOBS: "4"
         run: pnpm build:jsondiffpatch && pnpm exec ember build --environment=test --output-path=dist
       - name: Upload Ember Test Bundle
         id: upload

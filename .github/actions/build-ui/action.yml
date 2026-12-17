@@ -74,4 +74,7 @@ runs:
       shell: bash
       env:
         GOWORK: "off"
+        # Cap broccoli-babel-transpiler worker_threads per pool on high-core
+        # runners to prevent ERR_WORKER_OUT_OF_MEMORY from VMA exhaustion.
+        JOBS: "4"
       run: make ci-build-ui
