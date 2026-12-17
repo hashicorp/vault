@@ -337,6 +337,13 @@ type Core struct {
 	// the join process when Shamir seal is in use
 	postUnsealStarted *uint32
 
+	// raftUnsealInProgress counts the background unseal attempts of a node
+	// that is joining a raft cluster: its unseal key has been accepted and it
+	// is waiting for the keyring to be replicated before it can unseal. While
+	// it is non-zero the seal status explains why the node still reports as
+	// sealed with no unseal progress.
+	raftUnsealInProgress atomic.Int32
+
 	// raftInfo will contain information required for this node to join as a
 	// peer to an existing raft cluster. This is marked atomic to prevent data
 	// races and casted to raftInformation wherever it is used.
@@ -2025,11 +2032,13 @@ func (c *Core) unsealWithRaft(combinedKey []byte) error {
 	}
 	zeroCombinedKey = false
 
+	c.raftUnsealInProgress.Add(1)
 	go func() {
 		var masterKey []byte
 		defer func() {
 			memzero(combinedKey)
 			memzero(masterKey)
+			c.raftUnsealInProgress.Add(-1)
 		}()
 		keyringFound := false
 
