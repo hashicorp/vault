@@ -1757,6 +1757,8 @@ func (c *ServerCommand) Run(args []string) int {
 				goto RUNRELOADFUNCS
 			}
 
+			f.ApplyLogConfigOverrides(config.SharedConfig)
+
 			// reporting Errors found in the config
 			for _, cErr := range configErrors {
 				c.logger.Warn(cErr.String())
@@ -1792,13 +1794,10 @@ func (c *ServerCommand) Run(args []string) int {
 			core.ReloadOverloadController()
 
 			// Reload log level for loggers
-			if config.LogLevel != "" {
-				level, err := loghelper.ParseLogLevel(config.LogLevel)
-				if err != nil {
-					c.logger.Error("unknown log level found on reload", "level", config.LogLevel)
-				} else {
-					core.SetLogLevel(level)
-				}
+			if level, err := loghelper.ParseLogLevel(config.LogLevel); err != nil {
+				c.logger.Error("unknown log level found on reload", "level", config.LogLevel)
+			} else {
+				core.SetLogLevel(level)
 			}
 
 			// Update the reloadable disable_goroutine_trace_dump setting.
