@@ -47,6 +47,13 @@ container {
   dependencies = true // Scan any installed packages for vulnerabilities.
   osv          = true // Use the OSV vulnerability database.
 
+  plugin "trivy" {
+    scanners       = ["vuln"]
+    vuln_type      = ["os"]
+    ignore_unfixed = true
+    severity       = ["CRITICAL", "HIGH", "MEDIUM"]
+  }
+
   secrets {
     all = true
   }
