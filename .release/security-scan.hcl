@@ -21,18 +21,20 @@ binary {
         // https://pkg.go.dev/vuln/GO-2026-5298
         // https://github.com/google/go-attestation/security/advisories/GHSA-9r4w-jg96-92mv
         // https://github.com/golang/vulndb/issues/5795
-        "GO-2026-5298",
+        "GO-2026-5298", "GHSA-9r4w-jg96-92mv", "CVE-2026-12681",
 
         // https://github.com/advisories/GHSA-qqj6-54q6-cxv6
         // https://pkg.go.dev/vuln/GO-2026-6665
         // gosnowflake v1 does not currently have patch for the issue, nor is
         // clear if v1 is still actively maintained. We'll want to migrate to
         // v2 ASAP.
-        "GHSA-qqj6-54q6-cxv6", "GO-2026-6665",
+        "GHSA-qqj6-54q6-cxv6", "GO-2026-6665", "CVE-2026-86597",
 
         // github.com/go-jose/go-jose/v3 is EOL and has several open advisories.
         // Temporarily suppress them until we've fully migrated to v4.
-        "GHSA-mgcc-cww5-fp2q", "GHSA-vvm8-gf78-28g4", "GHSA-4w3g-jfj2-cw2q",
+        "GHSA-mgcc-cww5-fp2q", "GO-2026-6810", "CVE-2026-116587",
+        "GHSA-vvm8-gf78-28g4", "GO-2026-6812", "CVE-2026-116586",
+        "GHSA-4w3g-jfj2-cw2q", "GO-2026-6811", "CVE-2026-116585",
 
         // https://github.com/golang/vulndb/issues/6909#issuecomment-6705609971
         // github.com/crewjam/saml has been bumped to the fixed version
@@ -73,18 +75,20 @@ container {
         // https://pkg.go.dev/vuln/GO-2026-5298
         // https://github.com/google/go-attestation/security/advisories/GHSA-9r4w-jg96-92mv
         // https://github.com/golang/vulndb/issues/5795
-        "GO-2026-5298",
+        "GO-2026-5298", "GHSA-9r4w-jg96-92mv", "CVE-2026-12681",
 
         // https://github.com/advisories/GHSA-qqj6-54q6-cxv6
         // https://pkg.go.dev/vuln/GO-2026-6665
         // gosnowflake v1 does not currently have patch for the issue, nor is
         // clear if v1 is still actively maintained. We'll want to migrate to
         // v2 ASAP.
-        "GHSA-qqj6-54q6-cxv6", "GO-2026-6665",
+        "GHSA-qqj6-54q6-cxv6", "GO-2026-6665", "CVE-2026-86597",
 
         // github.com/go-jose/go-jose/v3 is EOL and has several open advisories.
         // Temporarily suppress them until we've fully migrated to v4.
-        "GHSA-mgcc-cww5-fp2q", "GHSA-vvm8-gf78-28g4", "GHSA-4w3g-jfj2-cw2q",
+        "GHSA-mgcc-cww5-fp2q", "GO-2026-6810", "CVE-2026-116587",
+        "GHSA-vvm8-gf78-28g4", "GO-2026-6812", "CVE-2026-116586",
+        "GHSA-4w3g-jfj2-cw2q", "GO-2026-6811", "CVE-2026-116585",
 
         // https://github.com/golang/vulndb/issues/6909#issuecomment-6705609971
         // github.com/crewjam/saml has been bumped to the fixed version
