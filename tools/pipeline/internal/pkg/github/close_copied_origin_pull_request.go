@@ -231,6 +231,18 @@ func (r *CloseCopiedOriginPullRequestReq) Run(
 		}
 	}
 
+	// Delete the origin branch only if the copied PR was merged, and unless it
+	// lives in a fork, where we can't delete it, or is the default branch.
+	head, base := res.OriginPullRequest.GetHead(), res.OriginPullRequest.GetBase()
+	if res.CopiedPullRequest.GetMerged() &&
+		head.GetRepo().GetID() == base.GetRepo().GetID() &&
+		head.GetRef() != base.GetRepo().GetDefaultBranch() {
+		err = deleteBranch(ctx, githubV3, originOwner, originRepo, head.GetRef())
+		if err != nil {
+			return res, fmt.Errorf("unable to delete origin branch: %w", err)
+		}
+	}
+
 	return res, nil
 }
 

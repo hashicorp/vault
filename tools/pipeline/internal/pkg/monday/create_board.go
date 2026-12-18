@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -39,9 +37,6 @@ type CreateBoardReq struct {
 	// BoardKind controls the visibility of the new board.
 	// Defaults to BoardKindPublic when zero.
 	BoardKind BoardKind
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // CreateBoardRes is the result of a CreateBoardReq.
@@ -55,7 +50,7 @@ type CreateBoardRes struct {
 // Run executes the create_board mutation against the Monday.com API.
 // Transient errors (rate limits, server errors, complexity budget) are
 // retried with a fixed 5-second delay for up to 5 attempts.
-func (r *CreateBoardReq) Run(ctx context.Context, client *graphql.Client) (*CreateBoardRes, error) {
+func (r *CreateBoardReq) Run(ctx context.Context, client *Client) (*CreateBoardRes, error) {
 	kind := r.BoardKind
 	if kind == "" {
 		kind = BoardKindPublic
@@ -78,30 +73,12 @@ func (r *CreateBoardReq) Run(ctx context.Context, client *graphql.Client) (*Crea
 		"boardKind": kind,
 	}
 
-	var res *CreateBoardRes
-	err := retry.Do(
-		func() error {
-			if err := client.Mutate(ctx, &mutation, vars); err != nil {
-				slog.Default().DebugContext(ctx, "create_board mutation failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			res = &CreateBoardRes{
-				BoardID:   fmt.Sprintf("%v", mutation.CreateBoard.ID),
-				BoardName: mutation.CreateBoard.Name,
-			}
-			return nil
-		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
-	)
-	if err != nil {
+	if err := client.Mutate(ctx, createPolicy, &mutation, vars); err != nil {
 		return nil, fmt.Errorf("create_board mutation: %w", err)
+	}
+	res := &CreateBoardRes{
+		BoardID:   fmt.Sprintf("%v", mutation.CreateBoard.ID),
+		BoardName: mutation.CreateBoard.Name,
 	}
 
 	slog.Default().DebugContext(ctx, "Monday.com board created",

@@ -70,6 +70,7 @@ func newGithubCmd() *cobra.Command {
 	githubCmd.AddCommand(newGithubFindCmd())
 	githubCmd.AddCommand(newGithubListCmd())
 	githubCmd.AddCommand(newGithubRerunIfDisconnectedCmd(githubCmdState))
+	githubCmd.AddCommand(newGithubResolveCmd(githubCmdState))
 	githubCmd.AddCommand(newGithubSyncCmd())
 
 	return githubCmd

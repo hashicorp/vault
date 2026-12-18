@@ -1,0 +1,113 @@
+# Copyright IBM Corp. 2026
+# SPDX-License-Identifier: BUSL-1.1
+
+---
+name: Set up swtpm
+description: >-
+  Restore `swtpm` and its tools from cache so Go tests can run without
+  syncing the Ubuntu mirrors. Build and cache them on a miss.
+
+runs:
+  using: composite
+  steps:
+    - id: set-up-swtmp-metadata
+      shell: bash
+      run: |
+        # shellcheck source=/dev/null
+        source /etc/os-release
+        prefix="$RUNNER_TEMP/swtpm"
+        build_hash='${{ hashFiles('.github/actions/set-up-swtpm/action.yml') }}'
+        # Include both paths in the key so we don't restore binaries that
+        # were built for a different prefix or archived from another workspace.
+        path_hash=$(printf '%s\n' "$(pwd -P)" "$prefix" | sha256sum | cut -c1-16)
+        {
+          echo "prefix=$prefix"
+          echo "cache-key=swtpm-${ID}-${VERSION_ID}-${RUNNER_ARCH}-${path_hash}-${build_hash}"
+          echo 'libtpms-version=0.10.2'
+          echo 'libtpms-sha256=edac03680f8a4a1c5c1d609a10e3f41e1a129e38ff5158f0c8deaedc719fb127'
+          echo 'swtpm-version=0.10.2'
+          echo 'swtpm-sha256=f61cf6f1e9bbcb4cefb30b70cafaf1c4df54c6961e65cfa63830e8ad0e220134'
+        } | tee -a "$GITHUB_OUTPUT"
+    - id: set-up-swtmp-cache-restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.set-up-swtmp-metadata.outputs.prefix }}
+        key: ${{ steps.set-up-swtmp-metadata.outputs.cache-key }}
+    - id: set-up-swtmp-build
+      if: steps.set-up-swtmp-cache-restore.outputs.cache-hit != 'true'
+      name: Build swtpm from source
+      shell: bash
+      run: |
+        set -euo pipefail
+        SWTPM_PREFIX='${{ steps.set-up-swtmp-metadata.outputs.prefix }}'
+        LIBTPMS_VERSION='${{ steps.set-up-swtmp-metadata.outputs.libtpms-version }}'
+        LIBTPMS_SHA256='${{ steps.set-up-swtmp-metadata.outputs.libtpms-sha256 }}'
+        SWTPM_VERSION='${{ steps.set-up-swtmp-metadata.outputs.swtpm-version }}'
+        SWTPM_SHA256='${{ steps.set-up-swtmp-metadata.outputs.swtpm-sha256 }}'
+
+        sudo apt-get update
+        sudo apt-get install -y \
+          autoconf automake build-essential ca-certificates curl gnutls-bin libglib2.0-dev \
+          libgmp-dev libgnutls28-dev libjson-glib-dev libseccomp-dev libssl-dev \
+          libtasn1-bin libtasn1-6-dev libtool pkg-config python3
+
+        build_dir=$(mktemp -d "$RUNNER_TEMP/swtpm-build.XXXXXXXX")
+        trap 'rm -rf -- "$build_dir"' EXIT
+        cd "$build_dir"
+
+        curl --fail --silent --show-error --location --retry 3 -o libtpms.tar.gz \
+          "https://codeload.github.com/stefanberger/libtpms/tar.gz/refs/tags/v${LIBTPMS_VERSION}"
+        curl --fail --silent --show-error --location --retry 3 -o swtpm.tar.gz \
+          "https://codeload.github.com/stefanberger/swtpm/tar.gz/refs/tags/v${SWTPM_VERSION}"
+        printf '%s  %s\n' "$LIBTPMS_SHA256" libtpms.tar.gz "$SWTPM_SHA256" swtpm.tar.gz | sha256sum --check
+        tar -xzf libtpms.tar.gz
+        tar -xzf swtpm.tar.gz
+
+        jobs=$(nproc)
+        export CFLAGS=-O2
+        cd "libtpms-$LIBTPMS_VERSION"
+        ./autogen.sh --prefix="$SWTPM_PREFIX" --disable-static
+        make -j "$jobs"
+        make install
+
+        cd "../swtpm-$SWTPM_VERSION"
+        # Let swtpm find the bundled libraries and their dependencies without
+        # setting `LD_LIBRARY_PATH` for the rest of the job.
+        PKG_CONFIG_PATH="$SWTPM_PREFIX/lib/pkgconfig" \
+          LDFLAGS="-Wl,--disable-new-dtags,-rpath,$SWTPM_PREFIX/lib" \
+          ./autogen.sh --prefix="$SWTPM_PREFIX" --disable-tests --without-cuse --without-selinux --with-gnutls
+        make -j "$jobs"
+        # Stage the install so we don't need a system `tss` user to own it.
+        make install DESTDIR="$build_dir/stage"
+        cp -a "$build_dir/stage$SWTPM_PREFIX"/{bin,etc,lib,share,var} "$SWTPM_PREFIX/"
+
+        # Cache GLib, JSON-GLib, and certtool with swtpm so a cache hit doesn't
+        # depend on the runner having those packages. Use Ubuntu's base
+        # libraries for the rest.
+        syslib="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+        install -m 0644 "$syslib"/lib{glib-2.0,gobject-2.0,gio-2.0,gmodule-2.0,json-glib-1.0}.so.0 "$SWTPM_PREFIX/lib/"
+        install -m 0755 /usr/bin/certtool "$SWTPM_PREFIX/bin/"
+    - id: set-up-swtmp-verify
+      name: Check swtpm and add it to PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        SWTPM_PREFIX='${{ steps.set-up-swtmp-metadata.outputs.prefix }}'
+        export PATH="$SWTPM_PREFIX/bin:$PATH"
+        # Create a TPM 2.0 endorsement key the same way the Go tests do so we
+        # catch missing libraries before the tests start.
+        state=$(mktemp -d "$RUNNER_TEMP/swtpm-smoke.XXXXXXXX")
+        trap 'rm -rf -- "$state"' EXIT
+        test "$(command -v swtpm)" = "$SWTPM_PREFIX/bin/swtpm"
+        "$SWTPM_PREFIX/bin/swtpm_setup" --config /dev/null --tpmstate "$state" --tpm2 --createek
+        test -s "$state/tpm2-00.permall"
+        "$SWTPM_PREFIX/bin/swtpm_cert" --help >/dev/null
+        "$SWTPM_PREFIX/bin/certtool" --version
+        echo "$SWTPM_PREFIX/bin" | tee -a "$GITHUB_PATH"
+    - id: set-up-swtmp-cache-save
+      if: steps.set-up-swtmp-cache-restore.outputs.cache-hit != 'true'
+      name: Save swtpm to cache
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.set-up-swtmp-metadata.outputs.prefix }}
+        key: ${{ steps.set-up-swtmp-metadata.outputs.cache-key }}

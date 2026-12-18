@@ -21,8 +21,7 @@ import (
 // and a board without one returns an empty subitem board id. Malformed
 // settings_str values are tolerated rather than failing the read. A board in
 // the Main workspace (null workspace) is reported as such. A missing board
-// returns ErrBoardNotFound, a 503 is retried using the retryDelay override, and
-// a 401 is not retried.
+// returns ErrBoardNotFound. Retry behavior is covered in retry_test.go.
 func TestGetBoardReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -70,7 +69,6 @@ func TestGetBoardReq_Run(t *testing.T) {
 	}
 
 	ok := func(body string) serverReply { return serverReply{status: 200, body: body} }
-	httpErr := func(status int) serverReply { return serverReply{status: status, body: `{}`} }
 
 	// run executes req against an httptest server that answers each request
 	// with the next reply (the last reply repeats), and returns the result
@@ -89,7 +87,7 @@ func TestGetBoardReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(rep.body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := req.Run(context.Background(), c)
 		return res, reqs, err
 	}
@@ -177,18 +175,6 @@ func TestGetBoardReq_Run(t *testing.T) {
 			replies:      []serverReply{ok(notFoundResponse)},
 			wantRequests: 1,
 			wantErr:      ErrBoardNotFound,
-		},
-		"retry: HTTP 503 then success": {
-			req:          &GetBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
-			replies:      []serverReply{httpErr(503), ok(statusBoardResponse)},
-			wantRequests: 2,
-			wantRes:      statusRes,
-		},
-		"no retry: HTTP 401": {
-			req:          &GetBoardReq{BoardID: boardID, retryDelay: time.Millisecond},
-			replies:      []serverReply{httpErr(401)},
-			wantRequests: 1,
-			wantErrMsg:   "boards query",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

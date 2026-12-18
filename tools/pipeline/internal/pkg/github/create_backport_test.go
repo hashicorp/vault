@@ -759,6 +759,110 @@ func TestCreateBackportRes_Err(t *testing.T) {
 	}
 }
 
+// TestCreateBackportRes_ExitErr verifies that attempts that pushed a branch and
+// opened a pull request (e.g. cherry-pick conflicts) do not fail the exit
+// status, while top-level, push, PR creation, comment and label errors do.
+func TestCreateBackportRes_ExitErr(t *testing.T) {
+	t.Parallel()
+
+	conflict := func() *CreateBackportAttempt {
+		return &CreateBackportAttempt{
+			Error:       errors.New("conflict"),
+			PullRequest: &libgithub.PullRequest{},
+		}
+	}
+
+	for name, test := range map[string]struct {
+		in     *CreateBackportRes
+		failed string
+	}{
+		"nil": {nil, "uninitialized"},
+		"no errors": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": {PullRequest: &libgithub.PullRequest{}},
+			}},
+			"",
+		},
+		"all conflicts pushed with pull requests": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": conflict(),
+				"release/1.19.x": conflict(),
+			}},
+			"",
+		},
+		"failed push": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": {Error: errors.New("push-failed")},
+			}},
+			"push-failed",
+		},
+		"top level error": {
+			&CreateBackportRes{
+				Error: errors.New("top-failed"),
+				Attempts: map[string]*CreateBackportAttempt{
+					"release/1.18.x": conflict(),
+				},
+			},
+			"top-failed",
+		},
+		"assignee failure after pull request created": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": {
+					Error:            errors.New("assignee-failed"),
+					PullRequest:      &libgithub.PullRequest{},
+					postCreateFailed: true,
+				},
+			}},
+			"assignee-failed",
+		},
+		"reviewer failure after pull request created": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": {
+					Error:            errors.New("reviewer-failed"),
+					PullRequest:      &libgithub.PullRequest{},
+					postCreateFailed: true,
+				},
+			}},
+			"reviewer-failed",
+		},
+		"label-copy failure after pull request created": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": {
+					Error:            errors.New("label-copy-failed"),
+					PullRequest:      &libgithub.PullRequest{},
+					postCreateFailed: true,
+				},
+			}},
+			"label-copy-failed",
+		},
+		"comment or label failure": {
+			&CreateBackportRes{
+				Error: errors.New("comment-failed"),
+				Attempts: map[string]*CreateBackportAttempt{
+					"release/1.18.x": {PullRequest: &libgithub.PullRequest{}},
+				},
+			},
+			"comment-failed",
+		},
+		"conflict with pull request and failed push": {
+			&CreateBackportRes{Attempts: map[string]*CreateBackportAttempt{
+				"release/1.18.x": conflict(),
+				"release/1.19.x": {Error: errors.New("push-failed")},
+			}},
+			"push-failed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := test.in.ExitErr()
+			if test.failed == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, test.failed)
+		})
+	}
+}
+
 // TestCreateBackportRes_ToTable verifies that an attempt without a pull
 // request, like one we skipped, gets an empty URL cell rather than <nil>. The
 // empty cell lets us hide the URL column when no attempt has a pull request,

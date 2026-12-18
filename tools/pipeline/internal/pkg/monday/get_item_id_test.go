@@ -21,9 +21,9 @@ import (
 // response is mapped into ItemID and BoardID (the board path echoes the
 // requested board, the parent path returns the subitem board), that duplicate
 // names return the first match, that names are matched exactly (including
-// whitespace), and that a missing board, parent or item, a GraphQL error in a
-// 200 response, and an HTTP error each return an error. The board lookup
-// retries a 500, the parent lookup does not.
+// whitespace), and that a missing board, parent or item and a GraphQL error in
+// a 200 response each return an error. Both lookups retry a 500; the retry
+// policy itself is covered in retry_test.go.
 func TestGetItemIDReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -75,13 +75,13 @@ func TestGetItemIDReq_Run(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := req.Run(context.Background(), c)
 		return res, reqs, err
 	}
 
 	boardReq := func(itemName string) *GetItemIDReq {
-		return &GetItemIDReq{BoardID: "1010222", ItemName: itemName, retryDelay: time.Millisecond}
+		return &GetItemIDReq{BoardID: "1010222", ItemName: itemName}
 	}
 	parentReq := func(itemName string) *GetItemIDReq {
 		return &GetItemIDReq{ParentID: "5050606", ItemName: itemName}
@@ -137,11 +137,7 @@ func TestGetItemIDReq_Run(t *testing.T) {
 			req: boardReq("Release Checklist"), status: 200, body: `{"errors":[{"message":"Not authenticated"}]}`,
 			wantQuery: boardQuery, wantVars: boardVars("Release Checklist"), wantErr: "Not authenticated",
 		},
-		"board: HTTP 401": {
-			req: boardReq("Release Checklist"), status: 401, body: unauthorizedResponse,
-			wantQuery: boardQuery, wantVars: boardVars("Release Checklist"), wantErr: "querying item by item-name",
-		},
-		"board: HTTP 500": {
+		"board: HTTP 500 is retried": {
 			req: boardReq("Release Checklist"), status: 500, body: `{}`,
 			wantQuery: boardQuery, wantVars: boardVars("Release Checklist"), wantErr: "querying item by item-name",
 		},
@@ -173,8 +169,8 @@ func TestGetItemIDReq_Run(t *testing.T) {
 			req: parentReq("If updating,  update the Go Version for CE"), status: 200, body: `{"errors":[{"message":"Item not found"}]}`,
 			wantQuery: parentQuery, wantVars: parentVars, wantErr: "Item not found",
 		},
-		"parent: HTTP 401": {
-			req: parentReq("If updating,  update the Go Version for CE"), status: 401, body: unauthorizedResponse,
+		"parent: HTTP 500 is retried": {
+			req: parentReq("If updating,  update the Go Version for CE"), status: 500, body: `{}`,
 			wantQuery: parentQuery, wantVars: parentVars, wantErr: "querying subitem by parent-id",
 		},
 	} {
@@ -183,10 +179,12 @@ func TestGetItemIDReq_Run(t *testing.T) {
 
 			res, reqs, err := lookup(t, tc.req, tc.status, tc.body)
 
-			// The board lookup retries a 500, the parent lookup does not.
+			// Both lookups are queries, so a 500 is retried to the attempt limit.
+			// The policy itself is tested in retry_test.go; this guards that
+			// each lookup path is wired to it.
 			wantReqs := 1
-			if tc.status == 500 && tc.req.ParentID == "" {
-				wantReqs = 5
+			if tc.status == 500 {
+				wantReqs = maxAttempts
 			}
 			require.Len(t, reqs, wantReqs)
 			// Make sure the correct query and variables are sent given either the board-id or parent-id request
@@ -233,7 +231,7 @@ func TestGetItemIDReq_Run_Pagination(t *testing.T) {
 			_, _ = w.Write([]byte(replies[min(len(reqs)-1, len(replies)-1)]))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := (&GetItemIDReq{BoardID: "1010222", ItemName: name}).Run(context.Background(), c)
 		return res, reqs, err
 	}
@@ -287,7 +285,7 @@ func TestGetItemIDReq_Run_Unique(t *testing.T) {
 			_, _ = w.Write([]byte(replies[min(n-1, len(replies)-1)]))
 		}))
 		t.Cleanup(srv.Close)
-		c := graphql.NewClient(srv.URL, srv.Client())
+		c := newClient(graphql.NewClient(srv.URL, srv.Client()), time.Millisecond)
 		res, err := (&GetItemIDReq{BoardID: "1010222", ItemName: "Release Checklist", Unique: true}).Run(context.Background(), c)
 		return res, n, err
 	}

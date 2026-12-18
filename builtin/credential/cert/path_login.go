@@ -16,6 +16,7 @@ import (
 	"math"
 	"math/rand"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,8 @@ import (
 type ParsedCert struct {
 	Entry        *CertEntry
 	Certificates []*x509.Certificate
+	// OcspCaCertificates are only trusted for finding the OCSP issuer, never for login.
+	OcspCaCertificates []*x509.Certificate
 }
 
 const certAuthFailMsg = "failed to match all constraints for this login certificate"
@@ -442,7 +445,7 @@ func (b *backend) matchesConstraints(ctx context.Context, clientCert *x509.Certi
 		b.matchesOrganizations(clientCert, config) &&
 		b.matchesCertificateExtensions(clientCert, config)
 	if config.Entry.OcspEnabled {
-		ocspGood, err := b.checkForCertInOCSP(ctx, clientCert, trustedChain, conf)
+		ocspGood, err := b.checkForCertInOCSP(ctx, clientCert, trustedChain, config.OcspCaCertificates, conf)
 		if err != nil {
 			return false, err
 		}
@@ -767,7 +770,6 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 			anyErrors = true
 			continue
 		}
-		parsed = append(parsed, ocsp_ca_certs...)
 
 		// NOTE: From this point on please finish adding the cert to all the
 		// appropriate lists and pools and configuration! Perform any error
@@ -776,8 +778,9 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 
 		if !parsed[0].IsCA {
 			trustedNonCAs = append(trustedNonCAs, &ParsedCert{
-				Entry:        entry,
-				Certificates: parsed,
+				Entry:              entry,
+				Certificates:       parsed,
+				OcspCaCertificates: ocsp_ca_certs,
 			})
 		} else {
 			for _, p := range parsed {
@@ -785,8 +788,9 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 			}
 
 			trustedCerts = append(trustedCerts, &ParsedCert{
-				Entry:        entry,
-				Certificates: parsed,
+				Entry:              entry,
+				Certificates:       parsed,
+				OcspCaCertificates: ocsp_ca_certs,
 			})
 		}
 
@@ -878,13 +882,36 @@ func (b *backend) loadTrustedCert(ctx context.Context, storage logical.Storage, 
 	return entry, parsed, ocsp_ca_certs
 }
 
-func (b *backend) checkForCertInOCSP(ctx context.Context, clientCert *x509.Certificate, chain []*x509.Certificate, conf *ocsp.VerifyConfig) (bool, error) {
-	if !conf.OcspEnabled || len(chain) < 2 {
+// findIssuer returns the first CA certificate in candidateGroups that signed cert.
+func findIssuer(cert *x509.Certificate, candidateGroups ...[]*x509.Certificate) (*x509.Certificate, bool) {
+	for _, group := range candidateGroups {
+		for _, ca := range group {
+			if ca != nil && ca.IsCA && cert.CheckSignatureFrom(ca) == nil {
+				return ca, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (b *backend) checkForCertInOCSP(ctx context.Context, clientCert *x509.Certificate, chain []*x509.Certificate, ocspCAs []*x509.Certificate, conf *ocsp.VerifyConfig) (bool, error) {
+	if !conf.OcspEnabled {
 		return true, nil
+	}
+	// A certificate is never its own OCSP issuer, wherever it appears.
+	candidates := slices.DeleteFunc(slices.Concat(chain, ocspCAs), clientCert.Equal)
+	if len(candidates) == 0 {
+		// A pinned leaf with no bundled issuer and no ocsp_ca_certificates has never been OCSP-checked.
+		return true, nil
+	}
+	issuer, found := findIssuer(clientCert, candidates)
+	if !found {
+		// Not subject to ocsp_fail_open: this is a configuration problem, not an unreachable responder.
+		return false, errors.New("unable to determine issuer for OCSP verification: no configured certificate signed the client certificate")
 	}
 	b.ocspClientMutex.RLock()
 	defer b.ocspClientMutex.RUnlock()
-	err := b.ocspClient.VerifyLeafCertificate(ctx, clientCert, chain[1], conf)
+	err := b.ocspClient.VerifyLeafCertificate(ctx, clientCert, issuer, conf)
 	if err != nil {
 		if ocsp.IsOcspVerificationError(err) {
 			// We don't want anything to override an OCSP verification error

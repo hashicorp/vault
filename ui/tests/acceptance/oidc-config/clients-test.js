@@ -393,7 +393,7 @@ module('Acceptance | oidc-config clients', function (hooks) {
       assert.dom('[data-test-tab="assignments"]').hasClass('active', 'assignments tab is active');
       assert
         .dom('[data-test-oidc-assignment-linked-block="allow_all"]')
-        .hasClass('is-disabled', 'renders default allow all assignment and is disabled.');
+        .hasClass('is-builtin', 'renders default allow all assignment and is builtin.');
     });
 
     test('it renders empty state when no clients are configured', async function (assert) {

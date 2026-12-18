@@ -17,6 +17,9 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 )
 
+// DefaultGoVersionFile is the file checked on each branch when none is specified.
+const DefaultGoVersionFile = ".go-version"
+
 // BranchGoVersionStatus is the status of a single branch's Go version.
 type BranchGoVersionStatus struct {
 	Branch           string `json:"branch"`
@@ -28,12 +31,13 @@ type BranchGoVersionStatus struct {
 	LatestGo string `json:"latest_go"`
 }
 
-// CheckGoVersionReq holds the parameters for checking .go-version across a set
-// of branches.
+// CheckGoVersionReq holds the parameters for checking the Go version file
+// across a set of branches.
 type CheckGoVersionReq struct {
 	Owner               string
 	Repo                string
 	Branches            []string
+	File                string       // path of the Go version file; defaults to DefaultGoVersionFile
 	HTTPClient          *http.Client // if nil, http.DefaultClient is used
 	WriteToGithubOutput bool
 }
@@ -44,16 +48,20 @@ type CheckGoVersionRes struct {
 	Statuses []*BranchGoVersionStatus `json:"statuses"`
 	// MismatchCount is the number of branches that are out-of-date.
 	MismatchCount int `json:"version_mismatch_count"`
-	// FileMissingCount is the number of branches where .go-version was not found.
+	// FileMissingCount is the number of branches where the Go version file was not found.
 	FileMissingCount int `json:"file_missing_count"`
 }
 
 // Run fetches the latest stable Go versions from go.dev, then checks each
-// branch's .go-version file against the latest (N) and previous (N-1) versions.
+// branch's Go version file against the latest (N) and previous (N-1) versions.
 // A branch is "up-to-date" if it uses either the latest or the previous stable release.
 func (r *CheckGoVersionReq) Run(ctx context.Context, client *gh.Client) (*CheckGoVersionRes, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
+	}
+
+	if r.File == "" {
+		r.File = DefaultGoVersionFile
 	}
 
 	goVersions, err := (&ListLatestGoVersionsReq{HTTPClient: r.HTTPClient}).Run(ctx)
@@ -100,7 +108,7 @@ func (r *CheckGoVersionReq) Run(ctx context.Context, client *gh.Client) (*CheckG
 	return res, nil
 }
 
-// checkBranch fetches .go-version for a single branch and returns its status.
+// checkBranch fetches the Go version file for a single branch and returns its status.
 func (r *CheckGoVersionReq) checkBranch(ctx context.Context, client *gh.Client, branch, latest, previous, acceptedVersions string) (*BranchGoVersionStatus, error) {
 	slog.Default().DebugContext(ctx, "checking branch go version",
 		slog.String("branch", branch),
@@ -110,7 +118,7 @@ func (r *CheckGoVersionReq) checkBranch(ctx context.Context, client *gh.Client, 
 		ctx,
 		r.Owner,
 		r.Repo,
-		".go-version",
+		r.File,
 		&gh.RepositoryContentGetOptions{Ref: branch},
 	)
 
@@ -123,16 +131,16 @@ func (r *CheckGoVersionReq) checkBranch(ctx context.Context, client *gh.Client, 
 	if err != nil {
 		var ghErr *gh.ErrorResponse
 		if errors.As(err, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound {
-			slog.Default().WarnContext(ctx, ".go-version file not found", slog.String("branch", branch))
+			slog.Default().WarnContext(ctx, "go version file not found", slog.String("file", r.File), slog.String("branch", branch))
 			status.GoVersion = "N/A"
 			status.Status = "file-missing"
 			return status, nil
 		}
-		return nil, fmt.Errorf("fetching .go-version for branch %s: %w", branch, err)
+		return nil, fmt.Errorf("fetching %s for branch %s: %w", r.File, branch, err)
 	}
 
 	if fileContent == nil {
-		slog.Default().WarnContext(ctx, ".go-version file content was nil", slog.String("branch", branch))
+		slog.Default().WarnContext(ctx, "go version file content was nil", slog.String("file", r.File), slog.String("branch", branch))
 		status.GoVersion = "N/A"
 		status.Status = "file-missing"
 		return status, nil
@@ -140,12 +148,12 @@ func (r *CheckGoVersionReq) checkBranch(ctx context.Context, client *gh.Client, 
 
 	content, err := fileContent.GetContent()
 	if err != nil {
-		return nil, fmt.Errorf("decoding .go-version for branch %s: %w", branch, err)
+		return nil, fmt.Errorf("decoding %s for branch %s: %w", r.File, branch, err)
 	}
 
 	branchVersion := strings.TrimSpace(content)
 	if branchVersion == "" {
-		slog.Default().WarnContext(ctx, ".go-version file is empty", slog.String("branch", branch))
+		slog.Default().WarnContext(ctx, "go version file is empty", slog.String("file", r.File), slog.String("branch", branch))
 		status.GoVersion = "N/A"
 		status.Status = "file-missing"
 		return status, nil
@@ -240,9 +248,9 @@ func (r *CheckGoVersionRes) ToGithubOutput() (map[string]string, error) {
 	}
 
 	return map[string]string{
-		"vault_branch_go_statuses": string(statusJSON),
-		"version_mismatch_count":   strconv.Itoa(r.MismatchCount),
-		"file_missing_count":       strconv.Itoa(r.FileMissingCount),
+		"branch_go_statuses":     string(statusJSON),
+		"version_mismatch_count": strconv.Itoa(r.MismatchCount),
+		"file_missing_count":     strconv.Itoa(r.FileMissingCount),
 	}, nil
 }
 

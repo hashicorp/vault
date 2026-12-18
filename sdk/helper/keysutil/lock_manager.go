@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,16 @@ import (
 	"github.com/hashicorp/vault/sdk/helper/locksutil"
 	"github.com/hashicorp/vault/sdk/logical"
 )
+
+// validKeyName implements the same validation as framework.GenericNameRegex.
+// A name must start and end with a word character and may contain word
+// characters, hyphens, and dots in between. Single-character names are valid.
+var validKeyName = regexp.MustCompile(`^\w(([\w-.]+)?\w)?$`)
+
+// isValidKeyName reports whether name is a valid Transit key name.
+func isValidKeyName(name string) bool {
+	return validKeyName.MatchString(name)
+}
 
 const (
 	shared                   = false
@@ -176,6 +187,15 @@ func (lm *LockManager) RestorePolicy(ctx context.Context, storage logical.Storag
 	}
 
 	name = keyData.Policy.Name
+
+	// Validate the resolved name and storage prefix before they reach Persist,
+	// which uses both to construct the storage path.
+	if keyData.Policy.StoragePrefix != "" {
+		return "", fmt.Errorf("backup data contains an unsupported storage prefix")
+	}
+	if !isValidKeyName(name) {
+		return "", fmt.Errorf("invalid key name %q", name)
+	}
 
 	// Grab the exclusive lock as we'll be modifying disk
 	lock := locksutil.LockForKey(lm.keyLocks, name)

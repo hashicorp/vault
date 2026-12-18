@@ -15,12 +15,14 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 )
 
-// CreateTagReq is a request to create a lightweight tag at the head of a branch.
+// CreateTagReq is a request to create a lightweight tag on a branch, at its
+// head or at a given commit.
 type CreateTagReq struct {
 	Owner               string
 	Repo                string
 	Tag                 string
 	Branch              string
+	Commit              string
 	WriteToGithubOutput bool
 }
 
@@ -31,9 +33,11 @@ type CreateTagRes struct {
 	Created bool   `json:"created"`
 }
 
-// Run creates the tag at the head of the branch. If the tag already exists we
-// leave it alone as long as the branch contains its commit, since the branch
-// may have moved on since we tagged it. If it doesn't we fail.
+// Run creates the tag at the commit, or at the head of the branch when there's
+// no commit. The commit must be on the branch. If the tag already exists we
+// leave it alone as long as the branch contains it, since the branch may have
+// moved on since we tagged it. When we're given a commit the existing tag must
+// point at it. Otherwise we fail.
 func (r *CreateTagReq) Run(ctx context.Context, client *gh.Client) (*CreateTagRes, error) {
 	if err := r.validate(client); err != nil {
 		return nil, err
@@ -44,14 +48,25 @@ func (r *CreateTagReq) Run(ctx context.Context, client *gh.Client) (*CreateTagRe
 		return nil, err
 	}
 	if tagSHA != "" {
+		if r.Commit != "" && tagSHA != r.Commit {
+			return nil, fmt.Errorf(
+				"tag %s already exists at %s and we won't move it to %s",
+				r.Tag, tagSHA, r.Commit,
+			)
+		}
 		if err := checkBranchContainsCommit(ctx, client, r.Owner, r.Repo, r.Branch, tagSHA); err != nil {
 			return nil, fmt.Errorf("tag %s already exists: %w", r.Tag, err)
 		}
 		return &CreateTagRes{Tag: r.Tag, SHA: tagSHA}, nil
 	}
 
-	sha, err := getBranchHeadSHA(ctx, client, r.Owner, r.Repo, r.Branch)
-	if err != nil {
+	sha := r.Commit
+	if sha == "" {
+		sha, err = getBranchHeadSHA(ctx, client, r.Owner, r.Repo, r.Branch)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := checkBranchContainsCommit(ctx, client, r.Owner, r.Repo, r.Branch, sha); err != nil {
 		return nil, err
 	}
 	res := &CreateTagRes{Tag: r.Tag, SHA: sha}

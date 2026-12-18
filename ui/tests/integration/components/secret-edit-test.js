@@ -5,7 +5,7 @@
 
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'vault/tests/helpers';
-import { click, fillIn, render, settled, waitFor } from '@ember/test-helpers';
+import { click, fillIn, find, render, settled, waitFor } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
 import codemirror, { setCodeEditorValue } from 'vault/tests/helpers/codemirror';
@@ -140,6 +140,7 @@ module('Integration | Component | secret edit', function (hooks) {
 
     assert.dom(GENERAL.messageError).includesText('permission denied');
     assert.true(write.calledOnce, 'the denied secret is submitted once');
+    assert.dom(GENERAL.submitButton).isNotDisabled('the submit button is restored after failure');
   });
 
   test('it renders a blank row for a new secret and saves only the entered data', async function (assert) {
@@ -163,6 +164,38 @@ module('Integration | Component | secret edit', function (hooks) {
       [['my-secret', 'generic', { username: 'example' }]],
       'blank rows are not sent'
     );
+  });
+
+  test('pending saves disable submission and ignore duplicate submit events', async function (assert) {
+    let resolve;
+    const request = new Promise((done) => {
+      resolve = done;
+    });
+    const write = sinon.stub(this.owner.lookup('service:api').secrets, 'kvV1Write').returns(request);
+    const transition = sinon.stub(this.owner.lookup('service:router'), 'transitionTo');
+    this.model = new SecretForm(
+      { backend: 'generic', path: 'single-write', secretData: { key: 'value' } },
+      { isNew: true }
+    );
+
+    await render(
+      hbs`<SecretEdit @mode="create" @root={{this.root}} @model={{this.model}} @key={{this.key}} />`
+    );
+
+    const submission = click(GENERAL.submitButton);
+    try {
+      await waitFor(`${GENERAL.submitButton}:disabled`);
+      assert.dom(GENERAL.submitButton).isDisabled('cannot submit while saving');
+      find('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      assert.strictEqual(write.callCount, 1, 'a second submit does not duplicate the API write');
+      assert.false(transition.called, 'does not navigate before the response');
+    } finally {
+      resolve();
+      await submission;
+    }
+
+    assert.dom(GENERAL.submitButton).isNotDisabled('restores submission after saving');
+    assert.true(transition.calledOnce, 'navigates once after success');
   });
 
   test('it shows an error when editing and the data is not an object', async function (assert) {

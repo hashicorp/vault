@@ -490,7 +490,7 @@ func validateOCSPParsedResponse(ocspRes *ocsp.Response, subject, issuer *x509.Ce
 		// 1. Via confirming issuer == ocspRes.Certificate, or
 		// 2. Via confirming ocspRes.Certificate.CheckSignatureFrom(issuer).
 		// 3. Trusting extra configured OCSP CAs
-		if !bytes.Equal(issuer.Raw, ocspRes.Raw) {
+		if !bytes.Equal(issuer.Raw, ocspRes.Certificate.Raw) {
 			var overallErr error
 			var matchedCA *x509.Certificate
 

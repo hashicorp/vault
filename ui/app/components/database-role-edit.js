@@ -8,6 +8,7 @@ import { action } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
 import { waitFor } from '@ember/test-waiters';
 import { task } from 'ember-concurrency';
+import { SecretsApiDatabaseListConnectionsListEnum } from '@hashicorp/vault-client-typescript';
 import DatabaseConnectionForm, { normalizeDatabaseConnection } from 'vault/forms/database/connection';
 import { getRoleFieldAttrs, getRoleSettingAttrs, getRoleShowFields } from 'vault/forms/database/role';
 import { addToArray } from 'vault/helpers/add-to-array';
@@ -42,12 +43,46 @@ export default class DatabaseRoleEdit extends Component {
   @tracked invalidFormAlert;
   @tracked errorMessage = '';
   @tracked saveIssuerWarning = '';
+  @tracked connections = [];
+  @tracked canEnterConnectionManually = false;
 
   constructor() {
     super(...arguments);
     if (this.args.initialKey) {
       this.args.model.database = [this.args.initialKey];
     }
+    if (this.args.mode === 'create') {
+      this.fetchConnections();
+    }
+  }
+
+  async fetchConnections() {
+    try {
+      const { keys = [] } = await this.api.secrets.databaseListConnections(
+        this.args.model.backend,
+        SecretsApiDatabaseListConnectionsListEnum.TRUE
+      );
+      this.connections = keys.map((key) => ({ id: key, name: key }));
+    } catch (e) {
+      const { status } = await this.api.parseError(e);
+      // A 404 means there are no connections yet. Otherwise the connections could not be listed,
+      // so let the user enter the connection name instead.
+      this.canEnterConnectionManually = status !== 404;
+    }
+  }
+
+  // The fallback is only set once listing failed, otherwise it would replace the select while loading.
+  get databaseAttr() {
+    const { name, type, options } = this.fieldAttrs.find((attr) => attr.name === 'database');
+    return {
+      name,
+      type,
+      options: {
+        ...options,
+        selectOptions: this.connections,
+        fallbackComponent: this.canEnterConnectionManually ? options.fallbackComponent : undefined,
+      },
+    };
   }
 
   breadcrumbs = [

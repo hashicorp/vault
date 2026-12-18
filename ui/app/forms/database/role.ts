@@ -27,7 +27,6 @@ export const ROLE_FIELD_DEFINITIONS: Record<string, FormField> = {
     label: 'Connection name',
     editType: 'searchSelect',
     fallbackComponent: 'string-list',
-    models: ['database/connection'],
     selectLimit: 1,
     onlyAllowExisting: true,
     subText: 'The database connection for which credentials will be generated.',

@@ -515,6 +515,45 @@ func TestBackend_connectionSanitizePrivateKey(t *testing.T) {
 	}
 }
 
+// TestBackend_connectionSanitizeElastiCacheSecretAccessKey verifies that
+// reading a redis-elasticache connection config never returns the AWS
+// secret_access_key, while non-secret fields such as access_key_id are still
+// returned. The plugin renamed its password field to secret_access_key, which
+// bypassed the name-based redaction of "password" on config reads.
+func TestBackend_connectionSanitizeElastiCacheSecretAccessKey(t *testing.T) {
+	t.Parallel()
+	cluster, _ := getCluster(t)
+	client := cluster.Cores[0].Client.Logical()
+
+	_, err := client.Write("sys/mounts/database", map[string]interface{}{
+		"type": "database",
+	})
+	require.NoError(t, err)
+
+	const secretAccessKey = "DUMMYsecretKEY/repro+0000000000000000000000"
+	_, err = client.Write("database/config/redis-test", map[string]interface{}{
+		"plugin_name":       "redis-elasticache-database-plugin",
+		"allowed_roles":     []string{"redis-myrole"},
+		"url":               "master.example.cache.amazonaws.com:6379",
+		"region":            "ap-southeast-1",
+		"access_key_id":     "AKIADUMMYREPRO000001",
+		"secret_access_key": secretAccessKey,
+		"verify_connection": false,
+	})
+	require.NoError(t, err)
+
+	resp, err := client.Read("database/config/redis-test")
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+
+	details, ok := resp.Data["connection_details"].(map[string]interface{})
+	require.True(t, ok)
+	require.NotContains(t, details, "secret_access_key")
+	require.Equal(t, "AKIADUMMYREPRO000001", details["access_key_id"])
+	require.Equal(t, "ap-southeast-1", details["region"])
+	require.NotContains(t, fmt.Sprintf("%v", resp.Data), secretAccessKey)
+}
+
 func TestBackend_roleCrud(t *testing.T) {
 	_, sys := getClusterPostgresDB(t)
 

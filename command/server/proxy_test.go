@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/vault/helper/testhelpers/minimal"
 	vaulthttp "github.com/hashicorp/vault/http"
 	"github.com/hashicorp/vault/internalshared/useragent"
+	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/helper/logging"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault"
@@ -1905,7 +1906,8 @@ listener "tcp" {
 	})
 }
 
-// TestProxy_QuitAPI Tests the /proxy/v1/quit API that can be enabled for the proxy.
+// TestProxy_QuitAPI verifies that /proxy/v1/quit honors its listener configuration,
+// including the request header required for SSRF protection.
 func TestProxy_QuitAPI(t *testing.T) {
 	cluster := minimal.NewTestSoloCluster(t, nil)
 	serverClient := cluster.Cores[0].Client
@@ -1942,6 +1944,7 @@ listener "tcp" {
 listener "tcp" {
 	address = "%s"
 	tls_disable = true
+	require_request_header = true
 	proxy_api {
 		enable_quit = true
 	}
@@ -1992,6 +1995,27 @@ cache {}
 		t.Fatal(err)
 	}
 
+	headers := client.Headers()
+	for _, values := range [][]string{nil, {""}, {"false"}, {"bogus"}, {"true", "true"}} {
+		delete(headers, consts.RequestHeaderName)
+		if values != nil {
+			headers[consts.RequestHeaderName] = values
+		}
+		client.SetHeaders(headers)
+		resp, err = client.RawRequest(client.NewRequest(http.MethodPost, "/proxy/v1/quit"))
+		require.Error(t, err, "quit must reject header values %q", values)
+		require.NotNil(t, resp, "rejected quit must return an HTTP response")
+		require.Equal(t, http.StatusPreconditionFailed, resp.StatusCode, "quit must reject header values %q", values)
+
+		select {
+		case <-cmd.ShutdownCh:
+			t.Fatalf("proxy shut down with invalid header values %q", values)
+		default:
+		}
+	}
+
+	headers[consts.RequestHeaderName] = []string{"true"}
+	client.SetHeaders(headers)
 	_, err = client.RawRequest(client.NewRequest(http.MethodPost, "/proxy/v1/quit"))
 	if err != nil {
 		t.Fatalf("unexpected error: %s", err)
@@ -2004,4 +2028,13 @@ cache {}
 	}
 
 	wg.Wait()
+}
+
+// TestProxy_CacheClearRequireRequestHeader verifies the cache-clear endpoint
+// requires the configured request header.
+func TestProxy_CacheClearRequireRequestHeader(t *testing.T) {
+	t.Parallel()
+
+	_, cmd, control := testProxyCommand(t, nil, nil)
+	testCacheClearRequireRequestHeader(t, consts.ProxyPathCacheClear, cmd.Run, cmd.ShutdownCh, control.StartedCh)
 }

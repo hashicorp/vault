@@ -4,8 +4,6 @@
  */
 
 import Component from '@glimmer/component';
-import { service } from '@ember/service';
-import { task } from 'ember-concurrency';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 import { tracked } from '@glimmer/tracking';
@@ -13,13 +11,13 @@ import { resolve } from 'rsvp';
 import { filterOptions, defaultMatcher } from 'ember-power-select/utils/group-utils';
 import { removeFromArray } from 'vault/helpers/remove-from-array';
 import { addToArray } from 'vault/helpers/add-to-array';
-import { assert, debug } from '@ember/debug';
+import { assert } from '@ember/debug';
 /**
  * @module SearchSelect
  * The `SearchSelect` is an implementation of the [ember-power-select](https://github.com/cibernox/ember-power-select) used for form elements where options come dynamically from the API.
  * 
  * @example
- *  <SearchSelect @id="policy" @models={{array "policies/acl"}} @onChange={{this.onChange}} @inputValue={{get @model this.valuePath}} @wildcardLabel="role" @fallbackComponent="string-list" @selectLimit={{1}} @backend={{@model.backend}} @disallowNewItems={{true}} class={{if this.validationError "dropdown-has-error-border"}} />
+ *  <SearchSelect @id="policy" @options={{this.policies}} @onChange={{this.onChange}} @inputValue={{get @model this.valuePath}} @wildcardLabel="role" @fallbackComponent="string-list" @selectLimit={{1}} @backend={{@model.backend}} @disallowNewItems={{true}} class={{if this.validationError "dropdown-has-error-border"}} />
  *
  // * component functionality
  * @param {function} onChange - The onchange action for this form field. ** SEE EXAMPLE ** mfa-login-enforcement-form.js (onMethodChange) for example when selecting models from a hasMany relationship
@@ -33,17 +31,15 @@ import { assert, debug } from '@ember/debug';
  * @param {array} [objectKeys] - Array of values that correlate to model attrs. Used to render attr other than 'id' beside the name if shouldRenderName=true. If passObject=true, objectKeys are added to the passed, selected object.
  * @param {number} [selectLimit] - Sets select limit
 
-// * query params for dropdown items
- * @param {Array} models - An array of model types to fetch from the API.
- * @param {string} [backend] - name of the backend if the query for options needs additional information (eg. secret backend)
-
+// * dropdown items
+ * @param {Array} [options] - array of objects passed directly to the power-select component, ex: [{ name: 'namespace45', id: 'displayedName' }]. The parent is responsible for fetching them. If the parent should manage the selected items, pass them with `parentManageSelected`.
  // * template only/display args
  * @param {string} id - The name of the form field
  * @param {string} [label] - Label for this form field
  * @param {string} [labelClass] - overwrite default label size (14px) from class="is-label"
  * @param {string} [ariaLabel] - fallback accessible label if label is not provided
  * @param {string} [subText] - Text to be displayed below the label
- * @param {string} fallbackComponent - name of component to be rendered if the API call 403s
+ * @param {string} fallbackComponent - name of component to be rendered if no options are passed and `disallowNewItems` is true
  * @param {string} [helpText] - Text to be displayed in the info tooltip for this form field
  * @param {string} [wildcardLabel] - string (singular) for rendering label tag beside a wildcard selection (i.e. 'role*'), for the number of items it includes, e.g. @wildcardLabel="role" -> "includes 4 roles"
  * @param {string} [placeholder] - text you wish to replace the default "search" with
@@ -52,14 +48,11 @@ import { assert, debug } from '@ember/debug';
  * @param {boolean} [disabled] - if true sets the disabled property on the ember-power-select component and makes it unusable.
  *
  // * advanced customization
- * @param {Array} options - array of objects passed directly to the power-select component. If doing this, `models` should not also be passed as that will overwrite the
- * passed options. ex: [{ name: 'namespace45', id: 'displayedName' }]. It's recommended the parent should manage the array of selected items if manually passing in options.
  * @param {function} search - Customizes how the power-select component searches for matches - see the power-select docs for more information.
  *
  */
 
 export default class SearchSelect extends Component {
-  @service api;
   @tracked shouldUseFallback = false;
   @tracked selectedOptions = []; // array of selected options (initially set by @inputValue)
   @tracked dropdownOptions = []; // options that will render in dropdown, updates as selections are added/discarded
@@ -72,11 +65,6 @@ export default class SearchSelect extends Component {
       'one of @id, @label, or @ariaLabel must be passed to search-select component',
       this.args.id || this.args.label || this.args.ariaLabel
     );
-    if (this.args.models) {
-      debug(
-        'DEVELOPER NOTICE: @models is deprecated. Please use @options and pass array of items to render.'
-      );
-    }
   }
 
   get hidePowerSelect() {
@@ -95,11 +83,7 @@ export default class SearchSelect extends Component {
   }
 
   get shouldRenderName() {
-    return this.args.models?.some((model) => model.includes('identity')) ||
-      this.idKey !== 'id' ||
-      this.args.shouldRenderName
-      ? true
-      : false;
+    return this.idKey !== 'id' || !!this.args.shouldRenderName;
   }
 
   get nameKey() {
@@ -143,125 +127,40 @@ export default class SearchSelect extends Component {
     });
   }
 
-  @task
-  *fetchOptions() {
-    this.dropdownOptions = []; // reset dropdown anytime we re-fetch
+  @action
+  setDropdownOptions() {
+    this.dropdownOptions = []; // reset dropdown anytime options are set again
 
     if (this.args.parentManageSelected) {
       // works in tandem with parent passing in @options directly
       this.selectedOptions = this.args.parentManageSelected;
     }
 
-    // this if condition can be removed once model support has been fully deprecated
-    // for the remaining usages we will use the api service to maintain fetch functionality
-    if (!this.args.models) {
-      if (Array.isArray(this.args.options)) {
-        const { options } = this.args;
-        // if options are nested, let parent handle formatting - see path-filter-config-list.js
-        this.dropdownOptions = options.some((e) => Object.keys(e).includes('groupName'))
-          ? options
-          : [...this.addSearchText(options)];
+    if (Array.isArray(this.args.options)) {
+      const { options } = this.args;
+      // if options are nested, let parent handle formatting - see path-filter-config-list.js
+      const isNested = options.some((e) => Object.keys(e).includes('groupName'));
+      this.dropdownOptions = isNested ? options : [...this.addSearchText(options)];
+      // store both selected and unselected options in tracked property used by wildcard filter
+      this.allOptions = isNested ? [] : options.map((option) => option.id);
 
-        // preserve full selected objects when parent manages them, but still remove matches from dropdown
-        if (this.args.parentManageSelected) {
-          const selectedIds = this.args.parentManageSelected.map((opt) => opt[this.idKey]);
-          selectedIds.forEach((id) => {
-            const matchingOption = this.dropdownOptions.find((opt) => opt[this.idKey] === id);
-            if (matchingOption) {
-              this.dropdownOptions = removeFromArray(this.dropdownOptions, matchingOption);
-            }
-          });
-        } else {
-          this.selectedOptions = this.args.inputValue
-            ? this.formatInputAndUpdateDropdown(this.args.inputValue)
-            : [];
-        }
-      }
-      this.shouldUseFallback =
-        this.args.fallbackComponent && !this.args.options?.length && this.args.disallowNewItems;
-      return;
-    }
-
-    for (const modelType of this.args.models) {
-      try {
-        // fetch options from api
-        const options = yield this.fetchWithApiClient(modelType, this.args.backend);
-
-        // store both select + unselected options in tracked property used by wildcard filter
-        this.allOptions = [...this.allOptions, ...options.map((option) => option.id)];
-
-        // add to dropdown options
-        this.dropdownOptions = [...this.dropdownOptions, ...this.addSearchText(options)];
-      } catch (err) {
-        const { status, response } = yield this.api.parseError(err);
-        if (status === 404) {
-          // continue to query other models even if one 404s
-          // and so selectedOptions will be set after for loop
-          continue;
-        }
-        if (status === 403) {
-          this.shouldUseFallback = true;
-          return;
-        }
-        throw response;
+      // preserve full selected objects when parent manages them, but still remove matches from dropdown
+      if (this.args.parentManageSelected) {
+        const selectedIds = this.args.parentManageSelected.map((opt) => opt[this.idKey]);
+        selectedIds.forEach((id) => {
+          const matchingOption = this.dropdownOptions.find((opt) => opt[this.idKey] === id);
+          if (matchingOption) {
+            this.dropdownOptions = removeFromArray(this.dropdownOptions, matchingOption);
+          }
+        });
+      } else {
+        this.selectedOptions = this.args.inputValue
+          ? this.formatInputAndUpdateDropdown(this.args.inputValue)
+          : [];
       }
     }
-
-    // after all models are queried, set selectedOptions and remove matches from dropdown list
-    this.selectedOptions = this.args.inputValue
-      ? this.formatInputAndUpdateDropdown(this.args.inputValue)
-      : [];
-  }
-
-  /**
-   * Temporary method that fetches the options for each model type passed in the @models argument
-   * The @models argument is deprecated and the remaining usages need to be converted to fetch options from the route and pass them via the @options arg
-   */
-  async fetchWithApiClient(modelType, backend) {
-    if (modelType === 'database/role') {
-      // The legacy database role query merged both lists even when one endpoint failed.
-      const [staticRoles, dynamicRoles] = await Promise.allSettled([
-        this.api.secrets.databaseListStaticRoles(backend, true),
-        this.api.secrets.databaseListRoles(backend, true),
-      ]);
-      if (staticRoles.status === 'rejected' && dynamicRoles.status === 'rejected') {
-        throw dynamicRoles.reason;
-      }
-      const keys = [...(staticRoles.value?.keys || []), ...(dynamicRoles.value?.keys || [])];
-      return keys.map((key) => ({ id: key, name: key }));
-    }
-
-    const apiServicePath = {
-      transform: 'secrets.transformListTransformations',
-      'transform/alphabet': 'secrets.transformListAlphabets',
-      'transform/template': 'secrets.transformListTemplates',
-      'transform/role': 'secrets.transformListRoles',
-      'database/connection': 'secrets.databaseListConnections',
-      'identity/group': 'identity.groupListByName',
-      'identity/entity': 'identity.entityListByName',
-      'mfa-method': 'sys.systemListMfaMethod',
-      'keymgmt/key': 'secrets.keyManagementListKeys',
-      'keymgmt/provider': 'secrets.keyManagementListKmsProviders',
-      'policy/acl': 'sys.policiesListAclPolicies',
-      'policy/rgp': 'sys.systemListPoliciesRgp',
-    }[modelType];
-    // if model is not recognized in map log error to console, return empty array and use fallback component if it exists
-    if (!apiServicePath) {
-      debug(
-        `DEVELOPER NOTICE: Unrecognized model type "${modelType}" passed to search-select component. Please use @options instead to pass an array of options to render`
-      );
-      if (this.args.fallbackComponent) {
-        this.shouldUseFallback = true;
-      }
-      return [];
-    }
-    const args = backend ? [backend, true] : [true];
-    const [api, method] = apiServicePath.split('.');
-    const response = await this.api[api][method](...args);
-    if (response.key_info) {
-      return this.api.keyInfoToArray(response);
-    }
-    return response.keys.map((key) => ({ id: key, name: key }));
+    this.shouldUseFallback =
+      this.args.fallbackComponent && !this.args.options?.length && this.args.disallowNewItems;
   }
 
   @action

@@ -10,22 +10,24 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	gh "github.com/google/go-github/v83/github"
 	"github.com/stretchr/testify/require"
 )
 
-// newTestGithubClientForGoVersion builds an httptest server that serves a
-// .go-version file with the given content for any branch, or a 404 when
-// the branch is not in the map. Returns a GitHub client pointed at the test server.
-func newTestGithubClientForGoVersion(t *testing.T, branchContents map[string]string) *gh.Client {
+// newTestGithubClientForGoVersion builds an httptest server that serves the
+// given Go version file with the given content for any branch, or a 404 when
+// the branch is not in the map or the requested path is not that file. Returns
+// a GitHub client pointed at the test server.
+func newTestGithubClientForGoVersion(t *testing.T, file string, branchContents map[string]string) *gh.Client {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		branch := r.URL.Query().Get("ref")
 		content, ok := branchContents[branch]
-		if !ok {
+		if !ok || !strings.HasSuffix(r.URL.Path, "/contents/"+file) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprintf(w, `{"message":"Not Found","documentation_url":""}`)
 			return
@@ -34,7 +36,7 @@ func newTestGithubClientForGoVersion(t *testing.T, branchContents map[string]str
 		encoded := base64.StdEncoding.EncodeToString([]byte(content))
 		resp := gh.RepositoryContent{
 			Type:     gh.Ptr("file"),
-			Name:     gh.Ptr(".go-version"),
+			Name:     gh.Ptr(file),
 			Encoding: gh.Ptr("base64"),
 			Content:  gh.Ptr(encoded),
 		}
@@ -96,8 +98,11 @@ func Test_CheckGoVersionReq_Validate(t *testing.T) {
 // Test_CheckGoVersionReq_Run verifies status classification and count
 // aggregation. A branch using either the latest (N) or previous (N-1) release
 // is "up-to-date"; a branch on any other version is "out-of-date"; a branch
-// whose .go-version is absent (404) or blank is "file-missing". Every row must
-// carry latest_go because release-procedure-ent.yml compares it to go_version.
+// whose Go version file is absent (404) or blank is "file-missing". Every row
+// must carry latest_go because release-procedure-ent.yml compares it to
+// go_version. The fake GitHub server only serves the expected file path, so the
+// custom-file case fails if the request ignores File, and the other cases fail
+// if the default is not .go-version.
 func Test_CheckGoVersionReq_Run(t *testing.T) {
 	t.Parallel()
 
@@ -105,7 +110,8 @@ func Test_CheckGoVersionReq_Run(t *testing.T) {
 	const previous = "1.22.9"
 
 	for name, tc := range map[string]struct {
-		files        map[string]string // branch -> .go-version content; absent branch -> 404
+		file         string            // File on the request; empty means the default
+		files        map[string]string // branch -> file content; absent branch -> 404
 		branches     []string
 		wantStatuses map[string]string // branch -> status
 		wantVersions map[string]string // branch -> go_version
@@ -140,6 +146,14 @@ func Test_CheckGoVersionReq_Run(t *testing.T) {
 			wantStatuses: map[string]string{"main": "up-to-date", "release/1.21.x+ent": "up-to-date"},
 			wantVersions: map[string]string{"main": latest, "release/1.21.x+ent": previous},
 		},
+		"custom file is read instead of .go-version": {
+			file:         "tools/go-toolchain-version",
+			files:        map[string]string{"main": latest, "release/2.x": "1.21.7"},
+			branches:     []string{"main", "release/2.x"},
+			wantStatuses: map[string]string{"main": "up-to-date", "release/2.x": "out-of-date"},
+			wantVersions: map[string]string{"main": latest, "release/2.x": "1.21.7"},
+			wantMismatch: 1,
+		},
 		"whitespace-only file is file-missing": {
 			files:        map[string]string{"main": "   \n"},
 			branches:     []string{"main"},
@@ -151,14 +165,20 @@ func Test_CheckGoVersionReq_Run(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			servedFile := tc.file
+			if servedFile == "" {
+				servedFile = DefaultGoVersionFile
+			}
+
 			req := &CheckGoVersionReq{
 				Owner:      "hashicorp",
 				Repo:       "vault-enterprise",
 				Branches:   tc.branches,
+				File:       tc.file,
 				HTTPClient: newGoDevServerForCheckGoVersion(t, latest, previous),
 			}
 
-			res, err := req.Run(context.Background(), newTestGithubClientForGoVersion(t, tc.files))
+			res, err := req.Run(context.Background(), newTestGithubClientForGoVersion(t, servedFile, tc.files))
 			require.NoError(t, err)
 
 			require.Len(t, res.Statuses, len(tc.branches))
@@ -198,7 +218,7 @@ func Test_CheckGoVersionRes_ToGithubOutput(t *testing.T) {
 	require.Equal(t, "0", out["file_missing_count"])
 
 	var parsed []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(out["vault_branch_go_statuses"]), &parsed))
+	require.NoError(t, json.Unmarshal([]byte(out["branch_go_statuses"]), &parsed))
 	require.Len(t, parsed, 2)
 	require.Equal(t, "1.23.4", parsed[1]["latest_go"])
 }

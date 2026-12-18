@@ -769,6 +769,11 @@ func (c *Core) CheckToken(ctx context.Context, req *logical.Request, unauth bool
 			return auth, te, err
 		}
 	}
+
+	// only update the JWT's entity metadata if the JWT has been authenticated by vault
+	if !unauth && req.OAuthJwtValidated && te != nil && entity != nil {
+		c.recordEntityActivityOAuthJWT(te, entity.ID, req.ActorEntityID)
+	}
 	return auth, te, nil
 }
 

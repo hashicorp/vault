@@ -186,3 +186,47 @@ func TestCheckGoModDiffRes_errors(t *testing.T) {
 
 	require.NoError(t, (&CheckGoModDiffRes{Diffs: []*CheckGoModDiff{{Path: "go.mod"}}}).Err())
 }
+
+// TestCheckGoModDiffRes_allowed verifies that allowed require drifts are
+// reported in every output format without counting as differences.
+func TestCheckGoModDiffRes_allowed(t *testing.T) {
+	t.Parallel()
+
+	res := &CheckGoModDiffRes{Diffs: []*CheckGoModDiff{{
+		Path: "go.mod",
+		Allowed: []golang.AllowedRequire{
+			{Path: "github.com/a/b", AVersion: "v1.0.0", BVersion: "v1.1.0"},
+		},
+	}}}
+	require.NoError(t, res.Err())
+
+	tbl, err := res.ToTable(nil)
+	require.NoError(t, err)
+	require.Contains(t, tbl.Render(), "github.com/a/b v1.0.0 -> v1.1.0")
+
+	b, err := res.ToJSON()
+	require.NoError(t, err)
+	require.Contains(t, string(b), `"allowed":[{"path":"github.com/a/b","a_version":"v1.0.0","b_version":"v1.1.0"}]`)
+
+	res.Diffs = append(res.Diffs, &CheckGoModDiff{
+		Path:    "sdk/go.mod",
+		ModDiff: golang.ModDiff{{Directive: golang.DirectiveRequire, Diff: &difflib.UnifiedDiff{}}},
+	})
+	require.ErrorContains(t, res.Err(), "1 differences were found")
+}
+
+// TestCheckGoModDiffReq_validate_allowRequire verifies that malformed allowed
+// requires are rejected during request validation.
+func TestCheckGoModDiffReq_validate_allowRequire(t *testing.T) {
+	t.Parallel()
+
+	req := &CheckGoModDiffReq{
+		AOwner: "hashicorp", ARepo: "vault-enterprise", ABranch: "main",
+		BOwner: "hashicorp", BRepo: "vault", BBranch: "ce/main",
+		AllowRequire: []string{"github.com/a/b:v1.0.0:v.1.1.0"},
+	}
+	require.ErrorContains(t, req.validate(), "not a valid semantic version")
+
+	req.AllowRequire = []string{"github.com/a/b:v1.0.0:v1.1.0"}
+	require.NoError(t, req.validate())
+}

@@ -109,12 +109,12 @@ func runCreateGithubBackportCmd(cmd *cobra.Command, args []string) error {
 	case "json":
 		b, err := res.ToJSON()
 		if err != nil {
-			return errors.Join(res.Err(), err)
+			return errors.Join(res.ExitErr(), err)
 		}
 		fmt.Println(string(b))
 	default:
 		fmt.Println(res.ToTable().Render())
 	}
 
-	return res.Err()
+	return res.ExitErr()
 }

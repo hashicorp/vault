@@ -2190,6 +2190,12 @@ func (i *IdentityStore) pathOIDCToken(ctx context.Context, req *logical.Request,
 	if err != nil {
 		return tokenResponse(nil, ErrTokenServerError, err.Error())
 	}
+	// fetch the largest expiration from the access token or the id token
+	maxTokenExpiry := accessTokenExpiry
+	if signedIDTokenExpiry := time.Unix(idToken.Expiry, 0); signedIDTokenExpiry.After(maxTokenExpiry) {
+		maxTokenExpiry = signedIDTokenExpiry
+	}
+	i.recordEntityActivity(entity.ID, entity.NamespaceID, time.Time{}, maxTokenExpiry)
 
 	// Track OIDC token generated for billing.
 	// Store duration (seconds), normalize later during storage flush.

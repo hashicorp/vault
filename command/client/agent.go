@@ -745,11 +745,19 @@ func (c *AgentCommand) Run(args []string) int {
 		// Create a muxer and add paths relevant for the lease cache layer
 		mux := http.NewServeMux()
 		quitEnabled := lnConfig.AgentAPI != nil && lnConfig.AgentAPI.EnableQuit
+		quitHandler := c.handleQuit(quitEnabled)
+		if lnConfig.RequireRequestHeader {
+			quitHandler = verifyRequestHeader(quitHandler)
+		}
 
 		mux.Handle(consts.AgentPathMetrics, c.handleMetrics())
 		if "metrics_only" != lnConfig.Role {
-			mux.Handle(consts.AgentPathCacheClear, leaseCache.HandleCacheClear(ctx))
-			mux.Handle(consts.AgentPathQuit, c.handleQuit(quitEnabled))
+			cacheClearHandler := leaseCache.HandleCacheClear(ctx)
+			if lnConfig.RequireRequestHeader {
+				cacheClearHandler = verifyRequestHeader(cacheClearHandler)
+			}
+			mux.Handle(consts.AgentPathCacheClear, cacheClearHandler)
+			mux.Handle(consts.AgentPathQuit, quitHandler)
 			mux.Handle("/", muxHandler)
 		}
 

@@ -21,17 +21,23 @@ var includeMainGoVersion bool
 func newGithubCheckGoVersionCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "go-version [branches...]",
-		Short: "Check the .go-version file on each branch against the latest stable Go versions",
-		Long: `Fetches the .go-version file from each branch via the GitHub API and
-compares it against the two most recent stable Go releases fetched from go.dev.
-A branch is "up-to-date" if it uses either the latest (N) or previous (N-1)
-stable release. Reports each branch as "up-to-date", "out-of-date", or "file-missing".
+		Short: "Check the Go version file on each branch against the latest stable Go versions",
+		Long: `Fetches the Go version file (default .go-version, override with --file) from
+each branch via the GitHub API and compares it against the two most recent
+stable Go releases fetched from go.dev. A branch is "up-to-date" if it uses
+either the latest (N) or previous (N-1) stable release. Reports each branch as
+"up-to-date", "out-of-date", or "file-missing".
 
-Branches can be specified as positional arguments. When no branches are
+Branches can be specified as positional arguments. This is how to use the
+command in a repository that has no .release/versions.hcl. When no branches are
 provided, the command checks all active release branches derived from
-.release/versions.hcl. Use --include-main to also check the main branch.
+.release/versions.hcl. Use --include-main to also check the main branch; it has
+no effect when branches are given explicitly.
 
-When --github-output is set, writes vault_branch_go_statuses (JSON array),
+Example (repository without versions.hcl):
+  pipeline github check go-version --repo my-repo main release/2.x
+
+When --github-output is set, writes branch_go_statuses (JSON array),
 version_mismatch_count, and file_missing_count to $GITHUB_OUTPUT.`,
 		RunE: runGithubCheckGoVersionCmd,
 		Args: cobra.ArbitraryArgs,
@@ -39,6 +45,7 @@ version_mismatch_count, and file_missing_count to $GITHUB_OUTPUT.`,
 
 	cmd.PersistentFlags().StringVarP(&checkGoVersionReq.Owner, "owner", "o", "hashicorp", "GitHub organization")
 	cmd.PersistentFlags().StringVarP(&checkGoVersionReq.Repo, "repo", "r", "", "GitHub repository")
+	cmd.PersistentFlags().StringVar(&checkGoVersionReq.File, "file", github.DefaultGoVersionFile, "Path of the Go version file to read on each branch")
 	cmd.PersistentFlags().BoolVar(&checkGoVersionReq.WriteToGithubOutput, "github-output", false, "Write outputs to $GITHUB_OUTPUT")
 	cmd.PersistentFlags().BoolVar(&includeMainGoVersion, "include-main", false, "Include 'main' branch when auto-resolving branches from versions.hcl")
 

@@ -124,6 +124,14 @@ func (c *Core) consumptionBillingMetricsWorker(ctx context.Context) {
 			return d
 		}
 		endOfMonth := clock.NewTimer(untilNextMonth(clock.Now().UTC()))
+
+		// emittedLimitMetrics records the metrics that have consumption limit
+		// gauges set. Only this goroutine uses it. The worker's context is
+		// cancelled when the node steps down or seals, which ends the worker
+		// without another tick, so the gauges are zeroed when it exits.
+		emittedLimitMetrics := make(map[string]struct{})
+		defer c.zeroConsumptionLimitGauges(emittedLimitMetrics)
+
 		for {
 			select {
 			case <-ticker.C:
@@ -131,7 +139,8 @@ func (c *Core) consumptionBillingMetricsWorker(ctx context.Context) {
 				if err := c.updateBillingMetrics(ctx, now); err != nil {
 					c.logger.Error("error updating billing metrics", "error", err)
 				}
-				// If active node, attempt to send metrics to Secure Hub.
+				// If active node, attempt to send metrics to Secure Hub and
+				// report consumption limit gauges. Standbys never emit them.
 				if state := c.HAStateWithLock(); state == consts.Active {
 					switch err := c.sendBillingMetrics(ctx, now); {
 					case err == nil:
@@ -141,6 +150,9 @@ func (c *Core) consumptionBillingMetricsWorker(ctx context.Context) {
 					default:
 						c.logger.Error("error sending consumption billing metrics to secure hub", "error", err)
 						c.recordBillingStreamFailure(err, now)
+					}
+					if err := c.emitConsumptionLimitGauges(ctx, now, emittedLimitMetrics); err != nil {
+						c.logger.Error("error emitting consumption limit gauges", "error", err)
 					}
 				}
 			case <-ctx.Done():

@@ -68,8 +68,8 @@ export interface FieldOptions {
   // for editType "json": an emptied input is saved as an empty string
   allowReset?: boolean;
   theme?: string;
-  // for editType "searchSelect": model types to fetch options from, and how the selection behaves
-  models?: string[];
+  // for editType "searchSelect": the options to choose from, fetched by the parent, and how the selection behaves
+  selectOptions?: { id: string; name?: string }[];
   fallbackComponent?: string;
   selectLimit?: number;
   onlyAllowExisting?: boolean;

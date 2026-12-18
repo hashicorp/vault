@@ -11,9 +11,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
@@ -47,9 +45,6 @@ type DeleteItemReq struct {
 	ExpectName string
 	// DryRun reads and returns the item without deleting it.
 	DryRun bool
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // DeleteItemRes describes the targeted item and whether it was deleted.
@@ -72,10 +67,9 @@ type DeleteItemRes struct {
 // Run checks that the item matches the request and then deletes it. Deleting
 // an item also deletes its subitems.
 //
-// Transient errors are retried for up to 5 attempts. If a delete succeeds on
-// the server but the response is lost, the retry fails with an item-not-found
-// error even though the item is gone.
-func (r *DeleteItemReq) Run(ctx context.Context, client *graphql.Client) (*DeleteItemRes, error) {
+// Transient errors are retried for up to 5 attempts. Monday.com accepts a
+// repeated delete of the same item, so a retry after a lost response succeeds.
+func (r *DeleteItemReq) Run(ctx context.Context, client *Client) (*DeleteItemRes, error) {
 	slog.Default().DebugContext(ctx, "Deleting Monday board item",
 		slog.String("board_id", r.BoardID),
 		slog.String("item_id", r.ItemID),
@@ -87,7 +81,7 @@ func (r *DeleteItemReq) Run(ctx context.Context, client *graphql.Client) (*Delet
 		return nil, ErrExpectNameRequired
 	}
 
-	it, err := getItem(ctx, client, r.ItemID, r.retryDelay)
+	it, err := getItem(ctx, client, r.ItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +107,7 @@ func (r *DeleteItemReq) Run(ctx context.Context, client *graphql.Client) (*Delet
 	}
 
 	if r.DryRun {
-		list, err := (&ListItemsReq{BoardID: it.BoardID, Name: it.Name, IDsOnly: true, retryDelay: r.retryDelay}).Run(ctx, client)
+		list, err := (&ListItemsReq{BoardID: it.BoardID, Name: it.Name, IDsOnly: true}).Run(ctx, client)
 		if err != nil {
 			return nil, fmt.Errorf("checking for other items named %q: %w", it.Name, err)
 		}
@@ -139,7 +133,7 @@ func (r *DeleteItemReq) Run(ctx context.Context, client *graphql.Client) (*Delet
 }
 
 // deleteItem sends the delete_item mutation. It takes no board id.
-func (r *DeleteItemReq) deleteItem(ctx context.Context, client *graphql.Client) error {
+func (r *DeleteItemReq) deleteItem(ctx context.Context, client *Client) error {
 	var mutation struct {
 		DeleteItem struct {
 			ID string `graphql:"id"`
@@ -150,24 +144,7 @@ func (r *DeleteItemReq) deleteItem(ctx context.Context, client *graphql.Client) 
 		"itemId": graphql.ID(r.ItemID),
 	}
 
-	err := retry.Do(
-		func() error {
-			if err := client.Mutate(ctx, &mutation, vars); err != nil {
-				slog.Default().DebugContext(ctx, "delete_item mutation failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			return nil
-		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(r.retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
-	)
-	if err != nil {
+	if err := client.Mutate(ctx, idempotentPolicy, &mutation, vars); err != nil {
 		return fmt.Errorf("delete_item mutation: %w", err)
 	}
 

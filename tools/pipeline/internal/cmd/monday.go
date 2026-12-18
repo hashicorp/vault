@@ -8,12 +8,11 @@ import (
 	"os"
 
 	"github.com/hashicorp/vault/tools/pipeline/internal/pkg/monday"
-	graphql "github.com/hasura/go-graphql-client"
 	"github.com/spf13/cobra"
 )
 
 var mondayCmdState = &struct {
-	client *graphql.Client
+	client *monday.Client
 }{}
 
 func newMondayCmd() *cobra.Command {

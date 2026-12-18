@@ -10,9 +10,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
-	graphql "github.com/hasura/go-graphql-client"
 	"github.com/jedib0t/go-pretty/v6/table"
 )
 
@@ -24,9 +22,6 @@ type GetItemReq struct {
 	BoardID string
 	// ItemID selects the item to read.
 	ItemID string
-
-	// retryDelay overrides the delay between retries. Zero uses defaultRetryDelay.
-	retryDelay time.Duration
 }
 
 // ColumnValue is one column value of an item. Text is the display text. Value
@@ -61,13 +56,13 @@ type GetItemRes struct {
 // ErrItemNotFound.
 //
 // Retryable errors are retried for up to 5 attempts.
-func (r *GetItemReq) Run(ctx context.Context, client *graphql.Client) (*GetItemRes, error) {
+func (r *GetItemReq) Run(ctx context.Context, client *Client) (*GetItemRes, error) {
 	slog.Default().DebugContext(ctx, "Getting Monday board item",
 		slog.String("board_id", r.BoardID),
 		slog.String("item_id", r.ItemID),
 	)
 
-	it, err := getItem(ctx, client, r.ItemID, r.retryDelay)
+	it, err := getItem(ctx, client, r.ItemID)
 	if err != nil {
 		return nil, err
 	}

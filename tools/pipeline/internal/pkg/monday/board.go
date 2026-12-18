@@ -7,10 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"time"
 
-	"github.com/avast/retry-go/v4"
 	graphql "github.com/hasura/go-graphql-client"
 )
 
@@ -47,7 +44,7 @@ type board struct {
 // getBoard reads a single board by id in any state, so archived and deleted
 // boards can still be inspected. Transient errors are retried the same way as
 // the mutations.
-func getBoard(ctx context.Context, client *graphql.Client, boardID string, retryDelay time.Duration) (*board, error) {
+func getBoard(ctx context.Context, client *Client, boardID string) (*board, error) {
 	var query struct {
 		Boards []struct {
 			ID         string `graphql:"id"`
@@ -73,24 +70,7 @@ func getBoard(ctx context.Context, client *graphql.Client, boardID string, retry
 		"boardId": graphql.ID(boardID),
 	}
 
-	err := retry.Do(
-		func() error {
-			if err := client.Query(ctx, &query, vars); err != nil {
-				slog.Default().DebugContext(ctx, "boards query failed",
-					slog.String("error", err.Error()),
-				)
-				return err
-			}
-			return nil
-		},
-		retry.Attempts(5),
-		retry.Delay(retryDelayOrDefault(retryDelay)),
-		retry.DelayType(retry.FixedDelay),
-		retry.Context(ctx),
-		retry.RetryIf(isRetryableError),
-		retry.WrapContextErrorWithLastError(true),
-	)
-	if err != nil {
+	if err := client.Query(ctx, idempotentPolicy, &query, vars); err != nil {
 		return nil, fmt.Errorf("boards query: %w", err)
 	}
 

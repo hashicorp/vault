@@ -624,6 +624,36 @@ func ProtoAuthToLogicalAuth(a *Auth) (*logical.Auth, error) {
 	}, nil
 }
 
+func logicalEphemeralIdentityContextToProto(context *logical.EphemeralIdentityContext) *EphemeralIdentityContext {
+	if context == nil {
+		return nil
+	}
+
+	return &EphemeralIdentityContext{
+		Version:    int32(context.Version),
+		SourceID:   context.SourceID,
+		SourceType: context.SourceType,
+		Subject:    context.Subject,
+		Groups:     context.Groups,
+		Metadata:   context.Metadata,
+	}
+}
+
+func protoEphemeralIdentityContextToLogical(context *EphemeralIdentityContext) *logical.EphemeralIdentityContext {
+	if context == nil {
+		return nil
+	}
+
+	return &logical.EphemeralIdentityContext{
+		Version:    int(context.Version),
+		SourceID:   context.SourceID,
+		SourceType: context.SourceType,
+		Subject:    context.Subject,
+		Groups:     context.Groups,
+		Metadata:   context.Metadata,
+	}
+}
+
 func LogicalTokenEntryToProtoTokenEntry(t *logical.TokenEntry) *TokenEntry {
 	if t == nil {
 		return nil
@@ -657,6 +687,7 @@ func LogicalTokenEntryToProtoTokenEntry(t *logical.TokenEntry) *TokenEntry {
 		CubbyholeID:        t.CubbyholeID,
 		Type:               uint32(t.Type),
 		ExternalID:         t.ExternalID,
+		EphemeralIdentity:  logicalEphemeralIdentityContextToProto(t.EphemeralIdentity),
 	}
 }
 
@@ -698,6 +729,7 @@ func ProtoTokenEntryToLogicalTokenEntry(t *TokenEntry) (*logical.TokenEntry, err
 		CubbyholeID:        t.CubbyholeID,
 		Type:               logical.TokenType(t.Type),
 		ExternalID:         t.ExternalID,
+		EphemeralIdentity:  protoEphemeralIdentityContextToLogical(t.EphemeralIdentity),
 	}, nil
 }
 

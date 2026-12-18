@@ -62,6 +62,9 @@ type IdentityStore struct {
 	// like entity last login, or token creation timestamps are stored. These dbs are
 	// separated to prevent frequent changes from affecting the main memdb instance.
 	entityMetadataDB *memdb.MemDB
+	// disableEntityMetadataTracking is set by environment variable and will prevent vault
+	// from tracking entity metadata
+	disableEntityMetadataTracking bool
 
 	// entityMetadataLoadComplete closes only after all entity metadata objects have been
 	// merged into memdb. This indicates vault is ready to 1) handle archive requests 2) flush timestamps

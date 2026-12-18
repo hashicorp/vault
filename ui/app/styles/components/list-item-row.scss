@@ -37,6 +37,14 @@
   &.is-disabled {
     opacity: 0.5;
   }
+
+  &.is-builtin {
+    color: var(--token-color-foreground-primary);
+
+    .is-size-8 {
+      color: var(--token-color-foreground-primary);
+    }
+  }
 }
 
 a.list-item-row,
