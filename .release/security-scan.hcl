@@ -44,6 +44,12 @@ container {
         // clear if v1 is still actively maintained. We'll want to migrate to
         // v2 ASAP.
         "GHSA-qqj6-54q6-cxv6", "GO-2026-6665", "CVE-2026-86597",
+
+        // Temporary: Alpine v3.25/main/aarch64 builder has been stalled since
+        // 2026-12-15, leaving busybox at 1.38.0-r9 on arm64 while x86_64, x86,
+        // s390x, and ppc64le already have 1.38.0-r13. Remove once Alpine
+        // publishes busybox >= 1.38.0-r13 for aarch64.
+        "CVE-2026-124747", "CVE-2026-38753", "CVE-2026-38755", "CVE-2025-60876",
       ]
 
       // The OSV scanner will trip on several packages that are included in the
