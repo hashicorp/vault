@@ -170,6 +170,13 @@ func (b *backend) renderPrincipal(principal string, req *logical.Request) (strin
 	return principal, nil
 }
 
+// errEmptyPrincipalsUnsupported is returned when a role sets
+// allow_empty_principals and a request names no principals. A certificate
+// without principals is valid for every user or host on verifiers older than
+// OpenSSH 10.3 (CVE-2024-7594). golang.org/x/crypto/ssh v0.59.0 and later
+// refuse to sign one, and OpenSSH 10.3 and later reject one.
+var errEmptyPrincipalsUnsupported = errors.New("certificates without valid principals can no longer be issued; set valid_principals in the request or default_user in the role (allow_empty_principals is deprecated)")
+
 func (b *backend) calculateValidPrincipals(data *framework.FieldData, req *logical.Request, role *sshRole, defaultPrincipal, principalsAllowedByRole string, enableTemplating bool, validatePrincipal func([]string, string) bool) ([]string, error) {
 	validPrincipals := ""
 	validPrincipalsRaw, ok := data.GetOk("valid_principals")
@@ -200,11 +207,9 @@ func (b *backend) calculateValidPrincipals(data *framework.FieldData, req *logic
 	switch {
 	case len(parsedPrincipals) == 0:
 		if role.AllowEmptyPrincipals {
-			// There is nothing to process
-			return nil, nil
-		} else {
-			return nil, fmt.Errorf("empty valid principals not allowed by role")
+			return nil, errEmptyPrincipalsUnsupported
 		}
+		return nil, fmt.Errorf("empty valid principals not allowed by role")
 	case len(allowedPrincipals) == 0:
 		// User has requested principals to be set, but role is not configured
 		// with any principals

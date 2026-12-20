@@ -1596,6 +1596,63 @@ func TestBackend_EmptyPrincipals(t *testing.T) {
 					return nil
 				},
 			},
+			// allow_empty_principals no longer permits certificates without
+			// principals, which golang.org/x/crypto/ssh refuses to sign.
+			{
+				Operation: logical.CreateOperation,
+				Path:      "roles/allow_empty_principals",
+				Data: map[string]interface{}{
+					"key_type":                "ca",
+					"allow_user_certificates": true,
+					"allow_host_certificates": true,
+					"allowed_users":           "*",
+					"allowed_domains":         "*",
+					"allow_empty_principals":  true,
+				},
+				Check: func(resp *logical.Response) error {
+					if resp == nil || len(resp.Warnings) == 0 {
+						return errors.New("expected a deprecation warning for allow_empty_principals")
+					}
+					return nil
+				},
+			},
+			{
+				Operation: logical.UpdateOperation,
+				Path:      "sign/allow_empty_principals",
+				Data: map[string]interface{}{
+					"public_key": testCAPublicKeyEd25519,
+				},
+				ErrorOk: true,
+				Check: func(resp *logical.Response) error {
+					if resp.Data["error"] != errEmptyPrincipalsUnsupported.Error() {
+						return fmt.Errorf("expected %q, got %v", errEmptyPrincipalsUnsupported, resp.Data["error"])
+					}
+					return nil
+				},
+			},
+			{
+				Operation: logical.UpdateOperation,
+				Path:      "sign/allow_empty_principals",
+				Data: map[string]interface{}{
+					"cert_type":  "host",
+					"public_key": testCAPublicKeyEd25519,
+				},
+				ErrorOk: true,
+				Check: func(resp *logical.Response) error {
+					if resp.Data["error"] != errEmptyPrincipalsUnsupported.Error() {
+						return fmt.Errorf("expected %q, got %v", errEmptyPrincipalsUnsupported, resp.Data["error"])
+					}
+					return nil
+				},
+			},
+			{
+				Operation: logical.UpdateOperation,
+				Path:      "sign/allow_empty_principals",
+				Data: map[string]interface{}{
+					"public_key":       testCAPublicKeyEd25519,
+					"valid_principals": "alice",
+				},
+			},
 		},
 	}
 	logicaltest.Test(t, testCase)
@@ -2211,7 +2268,8 @@ func TestSSHBackend_IssueSign(t *testing.T) {
 					"ecdsa-sha2-nistp521": 0,
 					"ed25519":             0,
 				},
-				"allow_empty_principals": true,
+				"allowed_users": "user",
+				"default_user":  "user",
 			}),
 			// Key_type not in allowed_user_key_types_lengths
 			issueSSHKeyPairStep("testing", "ec", 256, true, "provided key_type value not in allowed_user_key_types"),

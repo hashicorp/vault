@@ -386,7 +386,8 @@ func pathRoles(b *backend) *framework.Path {
 			},
 			"allow_empty_principals": {
 				Type:        framework.TypeBool,
-				Description: `Whether to allow issuing certificates with no valid principals (meaning any valid principal).  Exists for backwards compatibility only, the default of false is highly recommended.`,
+				Description: `Deprecated: certificates without valid principals can no longer be issued, because golang.org/x/crypto/ssh refuses to sign them and OpenSSH 10.3 and later reject them (CVE-2024-7594). Requests that name no principals fail whatever this is set to.`,
+				Deprecated:  true,
 				Default:     false,
 			},
 		},
@@ -501,6 +502,12 @@ func (b *backend) pathRoleWrite(ctx context.Context, req *logical.Request, d *fr
 	}
 
 	b.Backend.TryRecordObservationWithRequest(ctx, req, ObservationTypeSSHRoleWrite, roleEntry.observationMetadata(roleName))
+
+	if roleEntry.AllowEmptyPrincipals {
+		resp := &logical.Response{}
+		resp.AddWarning("allow_empty_principals is deprecated and has no effect: certificates without valid principals can no longer be issued")
+		return resp, nil
+	}
 
 	return nil, nil
 }
