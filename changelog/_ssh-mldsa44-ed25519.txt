@@ -1,6 +1,9 @@
 ```release-note:change
 secrets/ssh: Certificates without valid principals can no longer be issued, and `allow_empty_principals` is deprecated and has no effect. golang.org/x/crypto/ssh v0.59.0 and later refuse to sign them, and OpenSSH 10.3 and later reject them (CVE-2024-7594).
 ```
+```release-note:improvement
+secrets/ssh: Add the post-quantum `ssh-mldsa44-ed25519` key type (ML-DSA-44 and Ed25519 hybrid, OpenSSH 10.6 and later) for generated and imported CA keys, signed and issued user keys, and `allowed_user_key_lengths`.
+```
 ```release-note:change
 core: Bump golang.org/x/crypto to v0.62.0.
 ```

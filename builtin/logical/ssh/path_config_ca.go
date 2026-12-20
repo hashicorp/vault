@@ -69,7 +69,7 @@ func pathConfigCA(b *backend) *framework.Path {
 			},
 			"key_type": {
 				Type:        framework.TypeString,
-				Description: `Specifies the desired key type when generating; could be a OpenSSH key type identifier (ssh-rsa, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, or ssh-ed25519) or an algorithm (rsa, ec, ed25519).`,
+				Description: `Specifies the desired key type when generating; could be a OpenSSH key type identifier (ssh-rsa, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-ed25519, or ssh-mldsa44-ed25519) or an algorithm (rsa, ec, ed25519, mldsa44-ed25519). ssh-mldsa44-ed25519 is a post-quantum hybrid of ML-DSA-44 and Ed25519 that OpenSSH supports from version 10.6.`,
 				Default:     "ssh-rsa",
 			},
 			"key_bits": {
@@ -437,6 +437,20 @@ func generateSSHKeyPair(randomSource io.Reader, keyType string, keyBits int) (st
 			Type:    "OPENSSH PRIVATE KEY",
 			Headers: nil,
 			Bytes:   marshalled,
+		}
+
+		publicKey = privateSeed.Public()
+	case ssh.KeyAlgoMLDSA44Ed25519, keyTypeMLDSA44Ed25519:
+		// crypto/mldsa draws from the system CSPRNG and takes no reader, so
+		// randomSource (entropy augmentation) cannot be used for this key type.
+		privateSeed, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		if err != nil {
+			return "", "", fmt.Errorf("unable to generate %v key: %w", keyType, err)
+		}
+
+		privateBlock, err = ssh.MarshalPrivateKey(privateSeed, "")
+		if err != nil {
+			return "", "", fmt.Errorf("unable to marshal %v private key: %w", keyType, err)
 		}
 
 		publicKey = privateSeed.Public()

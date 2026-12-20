@@ -41,7 +41,7 @@ func pathIssue(b *backend) *framework.Path {
 			},
 			"key_type": {
 				Type:        framework.TypeString,
-				Description: "Specifies the desired key type; must be `rsa`, `ed25519` or `ec`",
+				Description: "Specifies the desired key type; must be `rsa`, `ed25519`, `ec` or `mldsa44-ed25519`",
 				Default:     "rsa",
 			},
 			"key_bits": {

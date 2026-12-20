@@ -434,6 +434,11 @@ func (b *backend) validateSignedKeyRequirements(publickey ssh.PublicKey, role *s
 				keyBits = k.Curve.Params().BitSize
 			case ed25519.PublicKey:
 				keyType = "ed25519"
+			case *ssh.CompositePublicKey:
+				if k.Algorithm() != ssh.KeyAlgoMLDSA44Ed25519 {
+					return fmt.Errorf("public key type of %s is not allowed", k.Algorithm())
+				}
+				keyType = keyTypeMLDSA44Ed25519
 			default:
 				return fmt.Errorf("public key type of %s is not allowed", keyType)
 			}
@@ -475,7 +480,8 @@ func (b *backend) validateSignedKeyRequirements(publickey ssh.PublicKey, role *s
 					// We get here in two cases: we have a algo-named EC key
 					// matching a format specifier in the key map (e.g., a P-256
 					// key with a KeyAlgoECDSA256 entry in the map) or we have a
-					// ed25519 key (which is always allowed).
+					// fixed-size ed25519 or mldsa44-ed25519 key (which is
+					// always allowed).
 					pass = true
 				}
 			}
@@ -555,12 +561,17 @@ func (b *creationBundle) sign() (retCert *ssh.Certificate, retErr error) {
 	return certificate, nil
 }
 
+// keyTypeMLDSA44Ed25519 is the short name for the ssh-mldsa44-ed25519
+// post-quantum hybrid key type, alongside "rsa", "ec" and "ed25519".
+const keyTypeMLDSA44Ed25519 = "mldsa44-ed25519"
+
 func createKeyTypeToMapKey(keyType string, keyBits int) map[string][]string {
 	keyTypeToMapKey := map[string][]string{
-		"rsa":     {"rsa", ssh.KeyAlgoRSA},
-		"dsa":     {"dsa", ssh.KeyAlgoDSA},
-		"ecdsa":   {"ecdsa", "ec"},
-		"ed25519": {"ed25519", ssh.KeyAlgoED25519},
+		"rsa":                 {"rsa", ssh.KeyAlgoRSA},
+		"dsa":                 {"dsa", ssh.KeyAlgoDSA},
+		"ecdsa":               {"ecdsa", "ec"},
+		"ed25519":             {"ed25519", ssh.KeyAlgoED25519},
+		keyTypeMLDSA44Ed25519: {keyTypeMLDSA44Ed25519, ssh.KeyAlgoMLDSA44Ed25519},
 	}
 
 	if keyType == "ecdsa" {

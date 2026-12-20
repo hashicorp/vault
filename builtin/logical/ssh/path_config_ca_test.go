@@ -276,6 +276,8 @@ func TestSSH_ConfigCAKeyTypes(t *testing.T) {
 		{"ec", 0},
 		{"ssh-ed25519", 0},
 		{"ed25519", 0},
+		{"ssh-mldsa44-ed25519", 0},
+		{"mldsa44-ed25519", 0},
 	}
 
 	// Create a role for ssh signing.
