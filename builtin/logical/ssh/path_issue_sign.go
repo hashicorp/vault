@@ -170,6 +170,13 @@ func (b *backend) renderPrincipal(principal string, req *logical.Request) (strin
 	return principal, nil
 }
 
+// errEmptyPrincipalsUnsupported is returned when a role sets
+// allow_empty_principals and a request names no principals. A certificate
+// without principals is valid for every user or host on verifiers older than
+// OpenSSH 10.3 (CVE-2024-7594). golang.org/x/crypto/ssh v0.59.0 and later
+// refuse to sign one, and OpenSSH 10.3 and later reject one.
+var errEmptyPrincipalsUnsupported = errors.New("certificates without valid principals can no longer be issued; set valid_principals in the request or default_user in the role (allow_empty_principals is deprecated)")
+
 func (b *backend) calculateValidPrincipals(data *framework.FieldData, req *logical.Request, role *sshRole, defaultPrincipal, principalsAllowedByRole string, enableTemplating bool, validatePrincipal func([]string, string) bool) ([]string, error) {
 	validPrincipals := ""
 	validPrincipalsRaw, ok := data.GetOk("valid_principals")
@@ -200,11 +207,9 @@ func (b *backend) calculateValidPrincipals(data *framework.FieldData, req *logic
 	switch {
 	case len(parsedPrincipals) == 0:
 		if role.AllowEmptyPrincipals {
-			// There is nothing to process
-			return nil, nil
-		} else {
-			return nil, fmt.Errorf("empty valid principals not allowed by role")
+			return nil, errEmptyPrincipalsUnsupported
 		}
+		return nil, fmt.Errorf("empty valid principals not allowed by role")
 	case len(allowedPrincipals) == 0:
 		// User has requested principals to be set, but role is not configured
 		// with any principals
@@ -429,6 +434,11 @@ func (b *backend) validateSignedKeyRequirements(publickey ssh.PublicKey, role *s
 				keyBits = k.Curve.Params().BitSize
 			case ed25519.PublicKey:
 				keyType = "ed25519"
+			case *ssh.CompositePublicKey:
+				if k.Algorithm() != ssh.KeyAlgoMLDSA44Ed25519 {
+					return fmt.Errorf("public key type of %s is not allowed", k.Algorithm())
+				}
+				keyType = keyTypeMLDSA44Ed25519
 			default:
 				return fmt.Errorf("public key type of %s is not allowed", keyType)
 			}
@@ -470,7 +480,8 @@ func (b *backend) validateSignedKeyRequirements(publickey ssh.PublicKey, role *s
 					// We get here in two cases: we have a algo-named EC key
 					// matching a format specifier in the key map (e.g., a P-256
 					// key with a KeyAlgoECDSA256 entry in the map) or we have a
-					// ed25519 key (which is always allowed).
+					// fixed-size ed25519 or mldsa44-ed25519 key (which is
+					// always allowed).
 					pass = true
 				}
 			}
@@ -550,12 +561,17 @@ func (b *creationBundle) sign() (retCert *ssh.Certificate, retErr error) {
 	return certificate, nil
 }
 
+// keyTypeMLDSA44Ed25519 is the short name for the ssh-mldsa44-ed25519
+// post-quantum hybrid key type, alongside "rsa", "ec" and "ed25519".
+const keyTypeMLDSA44Ed25519 = "mldsa44-ed25519"
+
 func createKeyTypeToMapKey(keyType string, keyBits int) map[string][]string {
 	keyTypeToMapKey := map[string][]string{
-		"rsa":     {"rsa", ssh.KeyAlgoRSA},
-		"dsa":     {"dsa", ssh.KeyAlgoDSA},
-		"ecdsa":   {"ecdsa", "ec"},
-		"ed25519": {"ed25519", ssh.KeyAlgoED25519},
+		"rsa":                 {"rsa", ssh.KeyAlgoRSA},
+		"dsa":                 {"dsa", ssh.KeyAlgoDSA},
+		"ecdsa":               {"ecdsa", "ec"},
+		"ed25519":             {"ed25519", ssh.KeyAlgoED25519},
+		keyTypeMLDSA44Ed25519: {keyTypeMLDSA44Ed25519, ssh.KeyAlgoMLDSA44Ed25519},
 	}
 
 	if keyType == "ecdsa" {
