@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package server
@@ -1227,13 +1227,13 @@ func normalizeRaftRetryJoin(val any) ([]byte, error) {
 		retryJoin, ok := val.([]any)
 		if !ok {
 			// retry_join stanzas have not been configured correctly
-			return nil, fmt.Errorf("malformed retry_join stanza: %v", val)
+			return nil, errors.New("malformed retry_join stanza")
 		}
 
 		for _, stanza := range retryJoin {
 			stanzaVal, ok := stanza.(map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("malformed retry_join stanza: %v", stanza)
+				return nil, errors.New("malformed retry_join stanza")
 			}
 			stanzas = append(stanzas, stanzaVal)
 		}
@@ -1419,6 +1419,29 @@ func parseUISettings(result *Config, list *ast.ObjectList, name string) error {
 	return nil
 }
 
+// Only these Raft storage settings are safe to expose in api responses
+var approvedRaftStorageKeys = [...]string{
+	"path",
+	"node_id",
+	"log_store",
+	"raft_wal",
+	"max_entry_size",
+	"max_mount_and_namespace_table_entry_size",
+	"performance_multiplier",
+	"trailing_logs",
+	"snapshot_threshold",
+	"snapshot_interval",
+	"apply_delay",
+	"snapshot_delay",
+	"raft_log_verifier_enabled",
+	"raft_log_verification_interval",
+	"autopilot_reconcile_interval",
+	"autopilot_update_interval",
+	"autopilot_upgrade_version",
+	"autopilot_redundancy_zone",
+	"retry_join_as_non_voter",
+}
+
 // Sanitized returns a copy of the config with all values that are considered
 // sensitive stripped. It also strips all `*Raw` values that are mainly
 // used for parsing.
@@ -1505,12 +1528,15 @@ func (c *Config) Sanitized() map[string]interface{} {
 		}
 
 		if storageType == "raft" {
-			sanitizedStorage["raft"] = map[string]interface{}{
+			sanitizedRaft := map[string]interface{}{
 				"max_entry_size": c.Storage.Config["max_entry_size"],
 			}
-			for k, v := range c.Storage.Config {
-				sanitizedStorage["raft"].(map[string]interface{})[k] = v
+			for _, key := range approvedRaftStorageKeys {
+				if value, ok := c.Storage.Config[key]; ok {
+					sanitizedRaft[key] = value
+				}
 			}
+			sanitizedStorage["raft"] = sanitizedRaft
 		}
 
 		result["storage"] = sanitizedStorage

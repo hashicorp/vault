@@ -308,12 +308,16 @@ func (b *backend) pathRoleExistenceCheck(ctx context.Context, req *logical.Reque
 }
 
 // role fetches the role entry from cache, or loads from disk if necessary
+// normalizes the roleName to lowercase before checking the cache / storage
 func (b *backend) role(ctx context.Context, s logical.Storage, roleName string) (*awsRoleEntry, error) {
 	if roleName == "" {
 		return nil, fmt.Errorf("missing role name")
 	}
 
-	if roleItem := b.roleCache.Get(roleName); roleItem != nil {
+	// here, we check the normalized lowercased value of roleName
+	// as storage and cache keys must be lowercased and raw value may be mixed-cased
+	normalizedRoleName := strings.ToLower(roleName)
+	if roleItem := b.roleCache.Get(normalizedRoleName); roleItem != nil {
 		return roleItem.Value(), nil
 	}
 
@@ -321,18 +325,21 @@ func (b *backend) role(ctx context.Context, s logical.Storage, roleName string) 
 	b.roleMutex.Lock()
 	defer b.roleMutex.Unlock()
 
-	return b.roleInternal(ctx, s, roleName)
+	return b.roleInternal(ctx, s, normalizedRoleName)
 }
 
 // roleInternal does not perform locking, and rechecks the cache, going to disk if necessary
 func (b *backend) roleInternal(ctx context.Context, s logical.Storage, roleName string) (*awsRoleEntry, error) {
 	// Check cache again now that we have the lock
-	if roleItem := b.roleCache.Get(roleName); roleItem != nil {
+	// here, we check the normalized lowercased value of roleName
+	// as storage and cache keys must be lowercased and raw value may be mixed-cased
+	normalizedRoleName := strings.ToLower(roleName)
+	if roleItem := b.roleCache.Get(normalizedRoleName); roleItem != nil {
 		return roleItem.Value(), nil
 	}
 
 	// Fetch from storage
-	entry, err := s.Get(ctx, "role/"+strings.ToLower(roleName))
+	entry, err := s.Get(ctx, "role/"+normalizedRoleName)
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +357,13 @@ func (b *backend) roleInternal(ctx context.Context, s logical.Storage, roleName 
 		return nil, fmt.Errorf("error upgrading roleEntry: %w", err)
 	}
 	if needUpgrade && (b.System().LocalMount() || !b.System().ReplicationState().HasState(consts.ReplicationPerformanceSecondary|consts.ReplicationPerformanceStandby)) {
-		if err = b.setRole(ctx, s, roleName, result); err != nil {
+		if err = b.setRole(ctx, s, normalizedRoleName, result); err != nil {
 			return nil, fmt.Errorf("error saving upgraded roleEntry: %w", err)
 		}
 	}
 
-	b.roleCache.Set(roleName, result, ttlcache.DefaultTTL)
+	// use the same normalized key that was fetched from storage
+	b.roleCache.Set(normalizedRoleName, result, ttlcache.DefaultTTL)
 
 	return result, nil
 }
@@ -373,7 +381,10 @@ func (b *backend) setRole(ctx context.Context, s logical.Storage, roleName strin
 		return fmt.Errorf("nil role entry")
 	}
 
-	entry, err := logical.StorageEntryJSON("role/"+strings.ToLower(roleName), roleEntry)
+	// here, we check the normalized lowercased value of roleName
+	// as storage and cache keys must be lowercased and raw value may be mixed-cased
+	normalizedRoleName := strings.ToLower(roleName)
+	entry, err := logical.StorageEntryJSON("role/"+normalizedRoleName, roleEntry)
 	if err != nil {
 		return err
 	}
@@ -382,7 +393,8 @@ func (b *backend) setRole(ctx context.Context, s logical.Storage, roleName strin
 		return err
 	}
 
-	b.roleCache.Set(roleName, roleEntry, ttlcache.DefaultTTL)
+	// use the same normalized key that was fetched from storage
+	b.roleCache.Set(normalizedRoleName, roleEntry, ttlcache.DefaultTTL)
 
 	return nil
 }
