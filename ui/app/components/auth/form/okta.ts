@@ -10,7 +10,7 @@ import { tracked } from '@glimmer/tracking';
 import { waitFor } from '@ember/test-waiters';
 import uuid from 'core/utils/uuid';
 
-import type { AuthResponseAuthKey } from 'vault/auth/methods';
+import type { UsernameLoginResponse } from 'vault/vault/auth/methods';
 
 /**
  * @module Auth::Form::Okta
@@ -34,15 +34,21 @@ export default class AuthFormOkta extends AuthBase {
 
     // If an Okta MFA challenge is configured for the end user this request resolves when it is completed.
     // If a user fails the MFA challenge (e.g. Okta number challenge) this POST login request fails.
-    const response = await this.api.auth.oktaLogin(username, path, {
-      nonce,
-      password,
+    const { raw } = await this.api.auth.oktaLoginRaw({
+      username,
+      okta_mount_path: path,
+      OktaLoginRequest: { nonce, password },
     });
-    const auth = response as AuthResponseAuthKey;
+    // read "auth" from the raw body: oktaLogin() returns `data || auth`, and the backend may send `"data": {}`
+    const { auth } = (await raw.json()) as UsernameLoginResponse;
+    // with login MFA the token only arrives after mfa/validate
+    if (!auth?.client_token && !auth?.mfa_requirement) {
+      throw new Error('The Okta login response did not include a token.');
+    }
 
     return this.normalizeAuthResponse(auth, {
       authMountPath: path,
-      displayName: auth?.metadata?.['username'],
+      displayName: auth?.metadata?.username,
       token: auth.client_token,
       ttl: auth.lease_duration,
     });

@@ -35,20 +35,23 @@ module('Integration | Component | auth | form | okta', function (hooks) {
 
     // Auth request stub
     const api = this.owner.lookup('service:api');
-    this.authenticateStub = sinon.stub(api.auth, 'oktaLogin');
-    this.authResponse = RESPONSE_STUBS.okta;
+    this.authenticateStub = sinon.stub(api.auth, 'oktaLoginRaw');
+    // the form reads the raw body, window.Response because miragejs Response is imported above
+    this.rawResponse = (body) => ({ raw: new window.Response(JSON.stringify(body)) });
+    this.authResponse = this.rawResponse(RESPONSE_STUBS.okta);
     this.loginData = AUTH_METHOD_LOGIN_DATA.okta;
     // Resolve response by default, specific tests override this as needed
     this.authenticateStub.resolves(this.authResponse);
 
     this.assertSubmit = (assert, loginRequestArgs, loginData) => {
-      const [username, path, { nonce, password }] = loginRequestArgs;
+      const [{ username, okta_mount_path: path, OktaLoginRequest }] = loginRequestArgs;
+      const { nonce, password } = OktaLoginRequest;
       // if path is included in loginData, a custom path was submitted
       const expectedPath = loginData?.path || this.authType;
-      assert.strictEqual(path, expectedPath, 'it calls oktaLogin with expected path');
-      assert.strictEqual(username, loginData.username, 'it calls oktaLogin with username');
-      assert.strictEqual(password, loginData.password, 'it calls oktaLogin with password');
-      assert.strictEqual(nonce, this.nonce, 'it calls oktaLogin with nonce');
+      assert.strictEqual(path, expectedPath, 'it calls oktaLoginRaw with expected path');
+      assert.strictEqual(username, loginData.username, 'it calls oktaLoginRaw with username');
+      assert.strictEqual(password, loginData.password, 'it calls oktaLoginRaw with password');
+      assert.strictEqual(nonce, this.nonce, 'it calls oktaLoginRaw with nonce');
     };
 
     this.renderComponent = ({ yieldBlock = false } = {}) => {
@@ -128,6 +131,31 @@ module('Integration | Component | auth | form | okta', function (hooks) {
     await this.renderComponent();
     await fillInLoginFields(this.loginData);
     await click(GENERAL.submitButton);
+  });
+
+  // https://github.com/hashicorp/vault/issues/32193
+  test('it reads the token from "auth" when the response has an empty data object', async function (assert) {
+    this.authenticateStub.resolves(this.rawResponse({ ...RESPONSE_STUBS.okta, data: {} }));
+    await this.renderComponent();
+    await fillInLoginFields(this.loginData);
+    await click(GENERAL.submitButton);
+
+    const [{ token, displayName, ttl }] = this.handleAuthResponse.lastCall.args;
+    const { auth } = RESPONSE_STUBS.okta;
+    assert.strictEqual(token, auth.client_token, 'it passes the token');
+    assert.strictEqual(displayName, auth.metadata.username, 'it passes the username as display name');
+    assert.strictEqual(ttl, auth.lease_duration, 'it passes the lease duration as ttl');
+  });
+
+  test('it calls onError when the login response has no token', async function (assert) {
+    this.authenticateStub.resolves(this.rawResponse({ ...RESPONSE_STUBS.okta, data: {}, auth: null }));
+    await this.renderComponent();
+    await fillInLoginFields(this.loginData);
+    await click(GENERAL.submitButton);
+
+    assert.true(this.handleAuthResponse.notCalled, 'it does not call handleAuthResponse');
+    const [actual] = this.onError.lastCall.args;
+    assert.strictEqual(actual, 'Authentication failed: The Okta login response did not include a token.');
   });
 
   test('it renders error message when okta verify request errors', async function (assert) {
