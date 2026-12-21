@@ -612,7 +612,7 @@ func wrapGenericHandler(core *vault.Core, h http.Handler, props *vault.HandlerPr
 		cleanedPath := cleanPath(originalPath)
 		switch {
 		case originalPath != cleanedPath:
-			redirectURL := cleanedPath
+			redirectURL := escapeAmbiguousLeadingChar(cleanedPath)
 			if r.URL.RawQuery != "" {
 				redirectURL += "?" + r.URL.RawQuery
 			}
@@ -1785,6 +1785,21 @@ func trimPath(ns *namespace.Namespace, path string) string {
 	}
 
 	return ns.TrimmedPath(path)
+}
+
+// escapeAmbiguousLeadingChar percent-encodes the second byte of a redirect
+// target if a browser could read the target as a network-path reference
+// ("//host"): a backslash, or a tab, CR or LF, which browsers strip from URLs.
+// The encoded form decodes to the same path. Other targets are unchanged.
+func escapeAmbiguousLeadingChar(p string) string {
+	if len(p) < 2 || p[0] != '/' {
+		return p
+	}
+	switch p[1] {
+	case '/', '\\', '\t', '\n', '\r':
+		return fmt.Sprintf("/%%%02X%s", p[1], p[2:])
+	}
+	return p
 }
 
 // requiresSnapshot checks if the request requires a loaded snapshot, by

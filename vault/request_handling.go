@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -561,6 +561,18 @@ func (c *Core) existenceCheck(ctx context.Context, req *logical.Request) (*logic
 	return &existenceCheckOp, nil
 }
 
+func removeAuthorizationBearerHeaders(headers map[string][]string) {
+	if values, ok := headers["Authorization"]; ok {
+		filtered := make([]string, 0, len(values))
+		for _, value := range values {
+			if !strings.HasPrefix(value, "Bearer ") {
+				filtered = append(filtered, value)
+			}
+		}
+		headers["Authorization"] = filtered
+	}
+}
+
 // CheckToken returns information about the state of authentication for a request.
 // The unauth flag should be set true for "login" requests; these are requests to
 // logical.Paths.Unauthenticated endpoints that are not deleted auth requests,
@@ -638,16 +650,7 @@ func (c *Core) CheckToken(ctx context.Context, req *logical.Request, unauth bool
 	case req.ClientTokenSource == logical.ClientTokenFromVaultHeader:
 		delete(req.Headers, consts.AuthHeaderName)
 	case req.ClientTokenSource == logical.ClientTokenFromAuthzHeader && (!unauth || te != nil):
-		if headers, ok := req.Headers["Authorization"]; ok {
-			retHeaders := make([]string, 0, len(headers))
-			for _, v := range headers {
-				if strings.HasPrefix(v, "Bearer ") {
-					continue
-				}
-				retHeaders = append(retHeaders, v)
-			}
-			req.Headers["Authorization"] = retHeaders
-		}
+		removeAuthorizationBearerHeaders(req.Headers)
 	}
 
 	// When we receive a write of either type, rather than require clients to
@@ -2856,48 +2859,34 @@ func isRetryableRPCError(ctx context.Context, err error) bool {
 // login time for users with failed login attempt
 // If the user gets locked for current login attempt, it updates the storage entry too
 func (c *Core) failedUserLoginProcess(ctx context.Context, mountEntry *MountEntry, req *logical.Request) error {
-	// get the user lockout configuration for the user
-	userLockoutConfiguration := c.getUserLockoutConfiguration(mountEntry)
-
 	// determine the key for userFailedLoginInfo map
 	loginUserInfoKey, err := c.getLoginUserInfoKey(ctx, mountEntry, req)
 	if err != nil {
 		return err
 	}
 
-	// get entry from userFailedLoginInfo map for the key
-	userFailedLoginInfo, err := getUserFailedLoginInfo(ctx, c, loginUserInfoKey)
-	if err != nil {
-		return err
+	// Concurrent failed logins for the same user must not overwrite each
+	// other's count, so reading and updating it is a single atomic operation.
+	return recordUserFailedLogin(ctx, c, loginUserInfoKey)
+}
+
+// nextFailedLoginInfo returns the failed login information for a user after a
+// failed login attempt at now. The count restarts at 1 when the counter reset
+// duration has passed since the previous failed attempt.
+func nextFailedLoginInfo(current *FailedLoginInfo, now time.Time, counterResetDuration time.Duration) FailedLoginInfo {
+	next := FailedLoginInfo{
+		count:               1,
+		lastFailedLoginTime: int(now.Unix()),
+	}
+	if current == nil {
+		return next
 	}
 
-	// update the last failed login time with current time
-	failedLoginInfo := FailedLoginInfo{
-		lastFailedLoginTime: int(time.Now().Unix()),
+	lastFailedLoginTime := time.Unix(int64(current.lastFailedLoginTime), 0)
+	if !now.After(lastFailedLoginTime.Add(counterResetDuration)) {
+		next.count = current.count + 1
 	}
-
-	// set the failed login count value for the entry in userFailedLoginInfo map
-	switch userFailedLoginInfo {
-	case nil: // entry does not exist in userfailedLoginMap
-		failedLoginInfo.count = 1
-	default:
-		failedLoginInfo.count = userFailedLoginInfo.count + 1
-
-		// if counter reset, set the count value to 1 as this gets counted as new entry
-		lastFailedLoginTime := time.Unix(int64(userFailedLoginInfo.lastFailedLoginTime), 0)
-		counterResetDuration := userLockoutConfiguration.LockoutCounterReset
-		if time.Now().After(lastFailedLoginTime.Add(counterResetDuration)) {
-			failedLoginInfo.count = 1
-		}
-	}
-
-	// update the userFailedLoginInfo map (and/or storage) with the updated/new entry
-	err = updateUserFailedLoginInfo(ctx, c, loginUserInfoKey, &failedLoginInfo, false)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return next
 }
 
 // getLoginUserInfoKey gets failedUserLoginInfo map key for login user
@@ -3257,45 +3246,71 @@ func (c *Core) LocalUpdateUserFailedLoginInfo(ctx context.Context, userKey Faile
 
 	switch deleteEntry {
 	case false:
-		// update entry in the map
-		c.userFailedLoginInfo[userKey] = failedLoginInfo
-
-		// get the user lockout configuration for the user
-		mountEntry := c.router.MatchingMountByAccessor(userKey.mountAccessor)
-		if mountEntry == nil {
-			mountEntry = &MountEntry{}
-			mountEntry.NamespaceID = namespace.RootNamespaceID
-		}
-		userLockoutConfiguration := c.getUserLockoutConfiguration(mountEntry)
-
-		// if failed login count has reached threshold, create a storage entry as the user got locked
-		if failedLoginInfo.count >= uint(userLockoutConfiguration.LockoutThreshold) {
-			// user locked
-			storageUserLockoutPath := fmt.Sprintf(coreLockedUsersPath+"%s/%s/%s", mountEntry.NamespaceID, userKey.mountAccessor, userKey.aliasName)
-
-			compressedBytes, err := jsonutil.EncodeJSONAndCompress(failedLoginInfo.lastFailedLoginTime, nil)
-			if err != nil {
-				c.logger.Error("failed to encode or compress failed login user entry", "error", err)
-				return err
-			}
-
-			// Create an entry
-			entry := &logical.StorageEntry{
-				Key:   storageUserLockoutPath,
-				Value: compressedBytes,
-			}
-
-			// Write to the physical backend
-			if err := c.barrier.Put(ctx, entry); err != nil {
-				c.logger.Error("failed to persist failed login user entry", "error", err)
-				return err
-			}
-
-		}
+		mountEntry := c.userLockoutMountEntry(userKey.mountAccessor)
+		return c.setUserFailedLoginInfoLocked(ctx, userKey, failedLoginInfo, mountEntry, c.getUserLockoutConfiguration(mountEntry))
 
 	default:
 		// delete the entry from the map, if no key exists it is no-op
 		delete(c.userFailedLoginInfo, userKey)
+	}
+	return nil
+}
+
+// LocalRecordUserFailedLogin records one failed login attempt for a user based on alias name and mountAccessor.
+// Reading the current failure count, checking whether the counter reset duration has passed, incrementing the
+// count, and persisting the lockout all happen while holding userFailedLoginInfoLock, so concurrent failed
+// logins never overwrite each other's increments.
+func (c *Core) LocalRecordUserFailedLogin(ctx context.Context, userKey FailedLoginUser) error {
+	c.userFailedLoginInfoLock.Lock()
+	defer c.userFailedLoginInfoLock.Unlock()
+
+	mountEntry := c.userLockoutMountEntry(userKey.mountAccessor)
+	userLockoutConfiguration := c.getUserLockoutConfiguration(mountEntry)
+
+	failedLoginInfo := nextFailedLoginInfo(c.userFailedLoginInfo[userKey], time.Now(), userLockoutConfiguration.LockoutCounterReset)
+	return c.setUserFailedLoginInfoLocked(ctx, userKey, &failedLoginInfo, mountEntry, userLockoutConfiguration)
+}
+
+// userLockoutMountEntry returns the mount entry whose user lockout configuration applies to a mount accessor.
+// An unknown accessor gets an empty entry in the root namespace, so the default configuration applies.
+func (c *Core) userLockoutMountEntry(mountAccessor string) *MountEntry {
+	mountEntry := c.router.MatchingMountByAccessor(mountAccessor)
+	if mountEntry == nil {
+		mountEntry = &MountEntry{}
+		mountEntry.NamespaceID = namespace.RootNamespaceID
+	}
+	return mountEntry
+}
+
+// setUserFailedLoginInfoLocked stores the failed login information for a user. It also persists a storage entry
+// for the locked user when the failed login count has reached the lockout threshold.
+// The caller must hold userFailedLoginInfoLock.
+func (c *Core) setUserFailedLoginInfoLocked(ctx context.Context, userKey FailedLoginUser, failedLoginInfo *FailedLoginInfo, mountEntry *MountEntry, userLockoutConfiguration UserLockoutConfig) error {
+	// update entry in the map
+	c.userFailedLoginInfo[userKey] = failedLoginInfo
+
+	// if failed login count has reached threshold, create a storage entry as the user got locked
+	if failedLoginInfo.count >= uint(userLockoutConfiguration.LockoutThreshold) {
+		// user locked
+		storageUserLockoutPath := fmt.Sprintf(coreLockedUsersPath+"%s/%s/%s", mountEntry.NamespaceID, userKey.mountAccessor, userKey.aliasName)
+
+		compressedBytes, err := jsonutil.EncodeJSONAndCompress(failedLoginInfo.lastFailedLoginTime, nil)
+		if err != nil {
+			c.logger.Error("failed to encode or compress failed login user entry", "error", err)
+			return err
+		}
+
+		// Create an entry
+		entry := &logical.StorageEntry{
+			Key:   storageUserLockoutPath,
+			Value: compressedBytes,
+		}
+
+		// Write to the physical backend
+		if err := c.barrier.Put(ctx, entry); err != nil {
+			c.logger.Error("failed to persist failed login user entry", "error", err)
+			return err
+		}
 	}
 	return nil
 }

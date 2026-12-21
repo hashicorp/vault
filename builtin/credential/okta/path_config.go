@@ -19,7 +19,7 @@ import (
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/helper/tokenutil"
 	"github.com/hashicorp/vault/sdk/logical"
-	oktanew "github.com/okta/okta-sdk-golang/v5/okta"
+	oktanew "github.com/okta/okta-sdk-golang/v6/okta"
 	gocache "github.com/patrickmn/go-cache"
 )
 

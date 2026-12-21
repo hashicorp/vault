@@ -1125,7 +1125,7 @@ func ApplyConfigSettings(logger log.Logger, parsedConf map[string]string, config
 	// scheduler.
 	config.BatchApplyCh = true
 
-	logger.Trace("applying raft config", "inputs", parsedConf)
+	logger.Trace("applying raft config")
 	return nil
 }
 

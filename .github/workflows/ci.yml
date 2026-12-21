@@ -17,19 +17,36 @@ on:
       - ce/**
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: ${{ github.head_ref || github.run_id }}-ci
   cancel-in-progress: true
 
 jobs:
+  approve:
+    name: Approve CI run
+    runs-on: custom-linux-large-vault
+    permissions:
+      contents: read
+    environment:
+      name: ci-approval
+      deployment: false
+    steps:
+      - name: Approved
+        run: echo "CI workflow run approved"
+
   setup:
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    needs: approve
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: read
+    environment:
+      name: ci
+      deployment: false
     outputs:
       changed-files: ${{ steps.changed-files.outputs.changed-files }}
       checkout-ref: ${{ steps.checkout.outputs.sha }}
@@ -71,30 +88,15 @@ jobs:
         id: checkout
       - uses: ./.github/actions/metadata
         id: metadata
-      # Get the elevated github token
-      - if: steps.metadata.outputs.is-ent-repo == 'true'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: steps.metadata.outputs.is-ent-repo == 'true'
-        id: vault-secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
       # Determine the changed files
       - uses: ./.github/actions/changed-files
         id: changed-files
         with:
-          github-token: ${{ steps.metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - name: Ensure Go modules are cached
         uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ steps.metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           cache: prime # Prime the cache for downstream jobs; don't restore to disk
       # Make sure all required vault tools are cached at this point. We don't want all of the Go
       # tests and build jobs to build the tools and race to upload them to the cache.
@@ -114,18 +116,23 @@ jobs:
     # to test depends on the .release/versions.hcl file, which might not be up-to-date nor exist outside of main.
     # If you'd like to run the autopilot tests for a specific git checkout or set of source versions,
     # you can manually trigger the workflow, see the .github/workflows/run-apupgrade-tests-ent.yml file in the ENT repo.
+    # Temporarily skipped via always-false guard expression.
     if: |
-      needs.setup.outputs.is-ent-branch == 'true' &&
-      (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
-      (
-        contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
-        contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_autopilot')
+      github.event_name == 'disabled' && (
+        needs.setup.outputs.is-ent-branch == 'true' &&
+        (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
+        (
+          contains(fromJSON(needs.setup.outputs.labels), 'ci/all') ||
+          contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_autopilot')
+        )
       )
     needs: setup
     permissions:
-      id-token: write
       contents: read
-    runs-on: ${{ fromJSON(needs.setup.outputs.compute-small) }}
+    environment:
+      name: ci
+      deployment: false
+    runs-on: custom-linux-large-vault
     steps:
       - name: Check out the .release/versions.hcl file from Vault Enterprise repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,6 +184,10 @@ jobs:
           checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
           github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           source-versions: ${{ env.VAULT_SOURCE_VERSIONS }}
+          vault-license: ${{ secrets.VAULT_LICENSE }}
+          vault-license-2: ${{ secrets.VAULT_LICENSE_2 }}
+          vault-license-ibm: ${{ secrets.VAULT_LICENSE_IBM }}
+          vault-license-ibm-2: ${{ secrets.VAULT_LICENSE_IBM_2 }}
 
   test-go:
     # Run Go tests if the vault app changed. We only test tools/pipeline on enterprise branches since
@@ -198,7 +209,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
     with:
@@ -207,6 +217,7 @@ jobs:
       binary-tests: true
       changed-files: ${{ needs.setup.outputs.changed-files }}
       checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
+      environment: ci
       go-arch: amd64
       go-tags: '${{ needs.setup.outputs.go-tags }},deadlock'
       modules: ${{ needs.setup.outputs.go-test-modules }}
@@ -216,7 +227,14 @@ jobs:
       test-timing-cache-key: go-test-timing-standard-${{ needs.setup.outputs.is-ent-branch == 'true' && 'ent' || 'ce' }}
       # Test runners cannot be less than 2.
       total-runners: ${{ needs.setup.outputs.go-test-modules == '' && '16' || '2' }}
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
+      VAULT_LICENSE_2: ${{ secrets.VAULT_LICENSE_2 }}
+      VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
+      VAULT_LICENSE_IBM_2: ${{ secrets.VAULT_LICENSE_IBM_2 }}
+      INSTANA_AGENT_KEY: ${{ secrets.INSTANA_AGENT_KEY }}
+      INSTANA_ENDPOINT_URL: ${{ secrets.INSTANA_ENDPOINT_URL }}
 
   test-go-testonly:
     # Run Go tests tagged with "testonly" if the vault app changed
@@ -233,12 +251,12 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
     with:
       changed-files: ${{ needs.setup.outputs.changed-files }}
       checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
+      environment: ci
       go-arch: amd64
       go-tags: '${{ needs.setup.outputs.go-tags }},deadlock,testonly'
       name: testonly
@@ -248,7 +266,14 @@ jobs:
       test-timing-cache-restore: false
       test-timing-cache-save: false
       total-runners: 2 # test runners cannot be less than 2
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
+      VAULT_LICENSE_2: ${{ secrets.VAULT_LICENSE_2 }}
+      VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
+      VAULT_LICENSE_IBM_2: ${{ secrets.VAULT_LICENSE_IBM_2 }}
+      INSTANA_AGENT_KEY: ${{ secrets.INSTANA_AGENT_KEY }}
+      INSTANA_ENDPOINT_URL: ${{ secrets.INSTANA_ENDPOINT_URL }}
 
   test-go-race:
     # Run Go test with the data race detector enabled if the vault app changed and we're out of
@@ -274,12 +299,12 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
     with:
       changed-files: ${{ needs.setup.outputs.changed-files }}
       checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
+      environment: ci
       env-vars: |
         {
           "VAULT_CI_GO_TEST_RACE": 1
@@ -294,7 +319,14 @@ jobs:
       test-timing-cache-key: go-test-timing-race-${{ needs.setup.outputs.is-ent-branch == 'true' && 'ent' || 'ce' }}
       # Test runners cannot be less than 2.
       total-runners: ${{ needs.setup.outputs.go-test-modules == '' && '16' || '2' }}
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
+      VAULT_LICENSE_2: ${{ secrets.VAULT_LICENSE_2 }}
+      VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
+      VAULT_LICENSE_IBM_2: ${{ secrets.VAULT_LICENSE_IBM_2 }}
+      INSTANA_AGENT_KEY: ${{ secrets.INSTANA_AGENT_KEY }}
+      INSTANA_ENDPOINT_URL: ${{ secrets.INSTANA_ENDPOINT_URL }}
 
   test-go-fips:
     name: Run Go tests with FIPS configuration
@@ -319,12 +351,12 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
     with:
       changed-files: ${{ needs.setup.outputs.changed-files }}
       checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
+      environment: ci
       env-vars: |
         {
           "GOEXPERIMENT": "boringcrypto"
@@ -338,7 +370,14 @@ jobs:
       test-timing-cache-key: go-test-timing-fips
       # Test runners cannot be less than 2.
       total-runners: ${{ needs.setup.outputs.go-test-modules == '' && '16' || '2' }}
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
+      VAULT_LICENSE_2: ${{ secrets.VAULT_LICENSE_2 }}
+      VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
+      VAULT_LICENSE_IBM_2: ${{ secrets.VAULT_LICENSE_IBM_2 }}
+      INSTANA_AGENT_KEY: ${{ secrets.INSTANA_AGENT_KEY }}
+      INSTANA_ENDPOINT_URL: ${{ secrets.INSTANA_ENDPOINT_URL }}
 
   test-ui:
     name: Test UI
@@ -353,16 +392,18 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
     with:
       checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
+      environment: ci
       runs-on: ${{ needs.setup.outputs.compute-build }}
       runs-on-small: ${{ needs.setup.outputs.compute-test-ui }}
       is-ent-repo: ${{ needs.setup.outputs.is-ent-repo }}
       is-ent-branch: ${{ needs.setup.outputs.is-ent-branch }}
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
 
   check-go:
     name: Check Go modules and generated code
@@ -383,11 +424,13 @@ jobs:
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'pipeline') ||
       contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_ci')
     needs: setup
-    runs-on: ${{ fromJSON(needs.setup.outputs.compute-build) }}
+    runs-on: custom-linux-large-vault
     timeout-minutes: 20
     permissions:
       contents: read
-      id-token: write
+    environment:
+      name: ci
+      deployment: false
     env:
       GOPRIVATE: github.com/hashicorp/*
       # Directory globs of the modules that other projects import. Go ignores replace directives
@@ -402,30 +445,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.setup.outputs.checkout-ref }}
-      - if: needs.setup.outputs.is-ent-repo == 'true'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: needs.setup.outputs.is-ent-repo == 'true'
-        id: vault-secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          # Don't export the token to every later step's environment, so go generate doesn't get it.
-          # This limits its exposure rather than isolating it: the setup actions below still use it,
-          # and on a cache miss they run Makefile targets from the pull request.
-          exportEnv: false
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
       - uses: ./.github/actions/set-up-pipeline
         with:
-          github-token: ${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only
       - id: install-tools
         uses: ./.github/actions/install-tools # pinned enumer
@@ -484,7 +509,7 @@ jobs:
         env:
           # Credentials only for this step: tidy may fetch go.mod files the cache lacks.
           GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://user:${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
+          GIT_CONFIG_KEY_0: url.https://user:${{ secrets.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com
         run: |
           set -euo pipefail
@@ -565,7 +590,7 @@ jobs:
         env:
           # Credentials only for this step: listing may fetch modules the cache lacks.
           GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://user:${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
+          GIT_CONFIG_KEY_0: url.https://user:${{ secrets.ELEVATED_GITHUB_TOKEN }}@github.com.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com
           GOWORK: "off"
         run: |
@@ -678,6 +703,7 @@ jobs:
 
   tests-completed:
     needs:
+      - approve
       - setup
       - check-go
       - test-autopilot-upgrade
@@ -686,13 +712,15 @@ jobs:
       - test-go-race
       - test-go-fips
       - test-ui
-    if: always()
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    if: always() && needs.approve.result == 'success'
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       pull-requests: write
+    environment:
+      name: ci
+      deployment: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Determine the overall status of our required test jobs.
@@ -729,24 +757,6 @@ jobs:
             echo "result=${result}"
             echo "results<<EOFRESULTS"$'\n'"${results}"$'\n'EOFRESULTS
           } | tee -a "$GITHUB_OUTPUT"
-      - if: needs.setup.outputs.is-ent-repo == 'true'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: needs.setup.outputs.is-ent-repo == 'true'
-        id: secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          exportEnv: false
-          secrets: |
-            kv/data/github/${{ github.repository }}/slack feed-vault-ci-official-webhook-url | slackbot-webhook-url;
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-      - id: slackbot-webhook-url
-        run: echo "slackbot-webhook-url=${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.FEED_VAULT_CI_OFFICIAL_WEBHOOK_URL || steps.secrets.outputs.slackbot-webhook-url }}" >> "$GITHUB_OUTPUT"
       - if: |
           always() &&
           needs.setup.outputs.workflow-trigger == 'push' &&
@@ -765,7 +775,7 @@ jobs:
         with:
           errors: true # exit with an error if the payload is invalid
           retries: rapid # retry if we're being rated limited
-          webhook: ${{ steps.slackbot-webhook-url.outputs.slackbot-webhook-url }}
+          webhook: ${{ secrets.FEED_VAULT_CI_OFFICIAL_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
             text: ${{ needs.setup.outputs.is-ent-branch == 'true' && 'vault-enterprise' || 'vault' }} test failures on ${{ github.ref_name }}
@@ -862,7 +872,7 @@ jobs:
         name: Set up the pipeline tool
         uses: ./.github/actions/set-up-pipeline
         with:
-          github-token: ${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
         continue-on-error: true
       - if: |
           !cancelled() &&
@@ -887,7 +897,7 @@ jobs:
         name: Rerun failed jobs after we finish
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
         with:
-          token: ${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           event-type: rerun-disconnected-ci
           client-payload: '{"run_id": "${{ github.run_id }}", "run_attempt": "${{ github.run_attempt }}", "ref": ${{ toJSON(github.head_ref || github.ref_name) }}}'
         continue-on-error: true

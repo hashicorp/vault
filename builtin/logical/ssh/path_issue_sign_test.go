@@ -154,3 +154,90 @@ func TestCreationBundleSign_SignatureVerifies(t *testing.T) {
 	assert.NotNil(t, parsedCert.Signature)
 	assert.Equal(t, cert.Serial, parsedCert.Serial)
 }
+
+// TestCreationBundleSign_AllowEmptyPrincipals verifies that roles with
+// allow_empty_principals=true can still sign certificates with an empty
+// ValidPrincipals list under golang.org/x/crypto v0.59.0+, preserving the
+// configured signing algorithm and producing a cryptographically valid cert.
+func TestCreationBundleSign_AllowEmptyPrincipals(t *testing.T) {
+	t.Parallel()
+
+	rsaSigner, err := ssh.ParsePrivateKey([]byte(testCAPrivateKey))
+	require.NoError(t, err)
+	ed25519Signer, err := ssh.ParsePrivateKey([]byte(testCAPrivateKeyEd25519))
+	require.NoError(t, err)
+
+	cases := []struct {
+		name            string
+		signer          ssh.Signer
+		algorithmSigner string
+		wantSigFormat   string
+	}{
+		{
+			name:            "rsa default resolves to rsa-sha2-256",
+			signer:          rsaSigner,
+			algorithmSigner: DefaultAlgorithmSigner,
+			wantSigFormat:   ssh.KeyAlgoRSASHA256,
+		},
+		{
+			name:            "rsa explicit rsa-sha2-512",
+			signer:          rsaSigner,
+			algorithmSigner: ssh.KeyAlgoRSASHA512,
+			wantSigFormat:   ssh.KeyAlgoRSASHA512,
+		},
+		{
+			name:            "ed25519 default",
+			signer:          ed25519Signer,
+			algorithmSigner: DefaultAlgorithmSigner,
+			wantSigFormat:   ssh.KeyAlgoED25519,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			bundle := newTestBundle(t, tc.signer, tc.algorithmSigner)
+			bundle.ValidPrincipals = nil
+			bundle.Role.AllowEmptyPrincipals = true
+
+			cert, err := bundle.sign()
+			require.NoError(t, err)
+			require.NotNil(t, cert)
+			require.NotNil(t, cert.Signature)
+			assert.Equal(t, tc.wantSigFormat, cert.Signature.Format)
+			assert.Empty(t, cert.ValidPrincipals)
+
+			marshaled := ssh.MarshalAuthorizedKey(cert)
+			parsed, _, _, _, err := ssh.ParseAuthorizedKey(marshaled)
+			require.NoError(t, err)
+
+			parsedCert, ok := parsed.(*ssh.Certificate)
+			require.True(t, ok)
+			assert.Empty(t, parsedCert.ValidPrincipals)
+
+			// Verify signature over the OpenSSH bytes-for-signing payload.
+			unsigned := *parsedCert
+			unsigned.Signature = nil
+			raw := unsigned.Marshal()
+			require.NoError(t, parsedCert.SignatureKey.Verify(raw[:len(raw)-4], parsedCert.Signature))
+		})
+	}
+}
+
+// TestCreationBundleSign_DisallowEmptyPrincipals verifies that sign() rejects
+// certificates with no principals when allow_empty_principals is false.
+func TestCreationBundleSign_DisallowEmptyPrincipals(t *testing.T) {
+	t.Parallel()
+
+	signer, err := ssh.ParsePrivateKey([]byte(testCAPrivateKey))
+	require.NoError(t, err)
+
+	bundle := newTestBundle(t, signer, DefaultAlgorithmSigner)
+	bundle.ValidPrincipals = nil
+	bundle.Role.AllowEmptyPrincipals = false
+
+	_, err = bundle.sign()
+	require.Error(t, err)
+	require.ErrorContains(t, err, "certificate has no principals")
+}

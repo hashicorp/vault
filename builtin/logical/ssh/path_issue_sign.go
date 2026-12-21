@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -543,11 +544,64 @@ func (b *creationBundle) sign() (retCert *ssh.Certificate, retErr error) {
 		},
 	}
 
-	if err := certificate.SignCert(rand.Reader, authority); err != nil {
-		return nil, fmt.Errorf("failed to generate signed SSH key: sign error: %w", err)
+	var signErr error
+	if len(certificate.ValidPrincipals) == 0 && b.Role.AllowEmptyPrincipals {
+		signErr = signCertWithoutPrincipals(rand.Reader, certificate, authority)
+	} else {
+		signErr = certificate.SignCert(rand.Reader, authority)
+	}
+	if signErr != nil {
+		return nil, fmt.Errorf("failed to generate signed SSH key: sign error: %w", signErr)
 	}
 
 	return certificate, nil
+}
+
+// signCertWithoutPrincipals signs an OpenSSH certificate with an empty
+// ValidPrincipals list for roles that explicitly set allow_empty_principals=true.
+// Starting in golang.org/x/crypto v0.59.0, (*ssh.Certificate).SignCert rejects
+// empty ValidPrincipals; this mirrors SignCert's nonce, authority validation,
+// wire-format framing, and algorithm dispatch without that check.
+func signCertWithoutPrincipals(randReader io.Reader, cert *ssh.Certificate, authority ssh.Signer) error {
+	cert.Nonce = make([]byte, 32)
+	if _, err := io.ReadFull(randReader, cert.Nonce); err != nil {
+		return err
+	}
+
+	pubKey := authority.PublicKey()
+	pubType := pubKey.Type()
+	if _, ok := pubKey.(*ssh.Certificate); ok || strings.HasSuffix(pubType, "-cert") || strings.Contains(pubType, "-cert-v01@") {
+		return fmt.Errorf("ssh: certificates cannot be used as authority (public key type %q)", pubType)
+	}
+	cert.SignatureKey = pubKey
+
+	// Marshal with Signature unset and drop the trailing 4-byte signature length
+	// field to match (*ssh.Certificate).bytesForSigning in x/crypto/ssh.
+	c2 := *cert
+	c2.Signature = nil
+	out := c2.Marshal()
+	toSign := out[:len(out)-4]
+
+	var (
+		sig *ssh.Signature
+		err error
+	)
+	if v, ok := authority.(ssh.MultiAlgorithmSigner); ok {
+		if len(v.Algorithms()) == 0 {
+			return errors.New("the provided authority has no signature algorithm")
+		}
+		sig, err = v.SignWithAlgorithm(randReader, toSign, v.Algorithms()[0])
+	} else if v, ok := authority.(ssh.AlgorithmSigner); ok && v.PublicKey().Type() == ssh.KeyAlgoRSA {
+		sig, err = v.SignWithAlgorithm(randReader, toSign, ssh.KeyAlgoRSASHA512)
+	} else {
+		sig, err = authority.Sign(randReader, toSign)
+	}
+	if err != nil {
+		return err
+	}
+
+	cert.Signature = sig
+	return nil
 }
 
 func createKeyTypeToMapKey(keyType string, keyBits int) map[string][]string {
