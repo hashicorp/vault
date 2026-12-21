@@ -138,6 +138,8 @@ module('Unit | Service | auth', function (hooks) {
 
   module('stale sessions', function (hooks) {
     hooks.beforeEach(function () {
+      // Other tests can leave vault-* entries in storage, which would change the stored order.
+      this.service.getTokensFromStorage().forEach((key) => this.service.removeTokenData(key));
       this.service.setCluster('1');
       this.service.setTokenData('vault-userpass☃1', { token: 'old-token' });
       this.service.setTokenData('vault-okta☃1', { token: '' });

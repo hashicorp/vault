@@ -23,8 +23,8 @@ runs:
         {
           echo "prefix=$prefix"
           echo "cache-key=swtpm-${ID}-${VERSION_ID}-${RUNNER_ARCH}-${path_hash}-${build_hash}"
-          echo 'libtpms-version=0.10.2'
-          echo 'libtpms-sha256=edac03680f8a4a1c5c1d609a10e3f41e1a129e38ff5158f0c8deaedc719fb127'
+          echo 'libtpms-version=0.10.3'
+          echo 'libtpms-sha256=624b1bb12f0c491c1bcad7ea5255997a3b2620a05daae3d6ad0f803891cb4723'
           echo 'swtpm-version=0.10.2'
           echo 'swtpm-sha256=f61cf6f1e9bbcb4cefb30b70cafaf1c4df54c6961e65cfa63830e8ad0e220134'
         } | tee -a "$GITHUB_OUTPUT"

@@ -11,6 +11,7 @@ self-hosted-runner:
     - ubuntu-22.04-x64
     - ubuntu-22.04-x64
     - ubuntu-24.04-arm64
+    - custom-linux-large-vault
     - custom-linux-xl-vault-latest
     - stats
     - type=m6a.8xlarge

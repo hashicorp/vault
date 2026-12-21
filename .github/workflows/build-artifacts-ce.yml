@@ -80,10 +80,14 @@ on:
       testable-packages:
         value: ${{ jobs.core.outputs.testable-packages }}
 
+permissions: {}
+
 jobs:
   # Core are the Linux builds that are officially supported and tested as part of the normal
   # CI/CD pipeline.
   core:
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -94,7 +98,7 @@ jobs:
             goarch: arm64
             redhat: true
       fail-fast: true
-    runs-on: ${{ fromJSON(inputs.compute-build) }}
+    runs-on: custom-linux-large-vault
     name: (${{ matrix.goos }}, ${{ matrix.goarch }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,6 +175,8 @@ jobs:
   # convenience but are not built or tested as part our normal CI pipeline.
   extended:
     if: inputs.build-all == true
+    permissions:
+      contents: read
     strategy:
       matrix:
         docker:
@@ -206,7 +212,7 @@ jobs:
             packages: true
       fail-fast: true
     name: (${{ matrix.goos }}, ${{ matrix.goarch }})
-    runs-on: ${{ fromJSON(inputs.compute-build) }}
+    runs-on: custom-linux-large-vault
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,9 +232,8 @@ jobs:
 
   status:
     if: always()
-    runs-on: ${{ fromJSON(inputs.compute-small) }}
+    runs-on: custom-linux-large-vault
     permissions:
-      id-token: write
       contents: read
     needs:
       - core

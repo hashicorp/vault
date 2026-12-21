@@ -1530,6 +1530,78 @@ func TestRaft_Join_DoesNotForwardEnvironmentCredentials(t *testing.T) {
 	}
 }
 
+// TestRaft_Join_RejectsUnexpectedChallenge verifies that a join fails without sending
+// an answer when the leader returns a challenge that is not 16 bytes.
+func TestRaft_Join_RejectsUnexpectedChallenge(t *testing.T) {
+	t.Parallel()
+
+	conf, opts := raftClusterBuilder(t, &RaftClusterOpts{
+		InmemCluster:         true,
+		DisableFollowerJoins: true,
+		NumCores:             2,
+	})
+	// Each core gets its own test auto-seal with the same deterministic test key,
+	// like nodes configured with the same KMS key.
+	opts.SealFunc = func() vault.Seal {
+		return vault.NewTestSeal(t, &vaultseal.TestSealOpts{
+			StoredKeys: vaultseal.StoredKeysSupportedGeneric,
+		})
+	}
+	cluster := vault.NewTestCluster(t, conf, &opts)
+	leaderClient := cluster.Cores[0].Client
+
+	// A seal-wrapped value that is not a bootstrap challenge.
+	sealWrappedEntry, err := cluster.Cores[0].UnderlyingRawStorage.Get(t.Context(), vault.StoredBarrierKeysPath)
+	require.NoError(t, err)
+	require.NotNil(t, sealWrappedEntry)
+
+	// Reuse the real leader's seal config so the follower's seal type check passes.
+	realChallenge, err := leaderClient.Logical().Write("sys/storage/raft/bootstrap/challenge", map[string]interface{}{
+		"server_id": "seal-config-probe",
+	})
+	require.NoError(t, err)
+
+	challengeBody, err := jsonutil.EncodeJSON(map[string]interface{}{
+		"data": map[string]interface{}{
+			"challenge":   base64.StdEncoding.EncodeToString(sealWrappedEntry.Value),
+			"seal_config": realChallenge.Data["seal_config"],
+		},
+	})
+	require.NoError(t, err)
+
+	var answers atomic.Int32
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sys/storage/raft/bootstrap/challenge":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(challengeBody)
+		case "/v1/sys/storage/raft/bootstrap/answer":
+			answers.Add(1)
+			http.Error(w, "not a raft leader", http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(leader.Close)
+
+	client, err := cluster.Cores[1].Client.Clone()
+	require.NoError(t, err)
+	// Send the join request without a token.
+	client.ClearToken()
+	client.SetHeaders(http.Header{api.RequestHeaderName: {"true"}})
+
+	initialized, err := client.Sys().InitStatus()
+	require.NoError(t, err)
+	require.False(t, initialized, "the follower must be eligible for an unauthenticated join")
+	status, err := client.Sys().SealStatus()
+	require.NoError(t, err)
+	require.True(t, status.Sealed, "an integrated-storage follower must be sealed before joining")
+
+	_, err = client.Sys().RaftJoin(&api.RaftJoinRequest{LeaderAPIAddr: leader.URL})
+	require.ErrorContains(t, err, "invalid raft bootstrap challenge")
+	require.Zero(t, answers.Load(), "the follower must not answer a challenge that is not 16 bytes")
+}
+
 // TestRaft_Join_RejectsAutoJoinMetadata verifies that the unauthenticated join
 // endpoint rejects caller-selected discovery before making an outbound request.
 func TestRaft_Join_RejectsAutoJoinMetadata(t *testing.T) {
