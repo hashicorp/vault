@@ -15,8 +15,7 @@ export default class IdentityAliasesEditRoute extends Route {
     const { data } = await this.api.identity.groupReadAliasById(params.item_alias_id);
 
     // Check canDelete capability for this alias
-    const identityCapabilities = await this.capabilities.for('identityCapabilities', {
-      identityType: 'group',
+    const identityCapabilities = await this.capabilities.for('groupAliasById', {
       id: params.item_alias_id,
     });
 
