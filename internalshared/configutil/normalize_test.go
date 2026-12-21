@@ -4,6 +4,7 @@
 package configutil
 
 import (
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -95,6 +96,14 @@ func TestNormalizeAddr(t *testing.T) {
 		"ipv4 destination address URL port": {
 			addr:     "https://username@10.10.1.10:8200",
 			expected: "https://username@10.10.1.10:8200",
+		},
+		"ipv4 URL with userinfo password and no port": {
+			addr:     "http://user:pass@10.10.1.10",
+			expected: "http://user:pass@10.10.1.10",
+		},
+		"ipv4 URL with path and no port": {
+			addr:     "http://10.10.1.10/v1/sys/health",
+			expected: "http://10.10.1.10/v1/sys/health",
 		},
 		"ipv6 invalid address": {
 			addr:     "[2001:0db8::0001]",
@@ -209,5 +218,20 @@ func TestNormalizeAddr(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tc.expected, NormalizeAddr(tc.addr))
 		})
+	}
+}
+
+func TestNormalizeAddrURLReparse(t *testing.T) {
+	t.Parallel()
+
+	for _, addr := range []string{
+		"http://user:pass@10.10.1.10",
+		"http://10.10.1.10/v1/sys/health",
+		"https://[2001:0db8::0001]",
+		"http://user:pass@[2001:0db8::0001]",
+	} {
+		normalized := NormalizeAddr(addr)
+		_, err := url.Parse(normalized)
+		require.NoError(t, err, "url.Parse(%q) failed", normalized)
 	}
 }
