@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/containerd/errdefs"
 	"github.com/hashicorp/go-uuid"
 	"github.com/moby/go-archive"
@@ -263,7 +263,6 @@ func (d *Runner) StartNewService(ctx context.Context, addSuffix, forceLocalAddr 
 
 	bo := backoff.NewExponentialBackOff()
 	bo.MaxInterval = time.Second * 5
-	bo.MaxElapsedTime = 2 * time.Minute
 
 	pieces := strings.Split(result.Addrs[0], ":")
 	portInt, err := strconv.Atoi(pieces[1])
@@ -272,22 +271,23 @@ func (d *Runner) StartNewService(ctx context.Context, addSuffix, forceLocalAddr 
 	}
 
 	var config ServiceConfig
-	err = backoff.Retry(func() error {
+	_, err = backoff.Retry(ctx, func() (struct{}, error) {
 		inspectRes, err := d.DockerAPI.ContainerInspect(ctx, result.Container.ID, client.ContainerInspectOptions{})
 		if err != nil || !inspectRes.Container.State.Running {
-			return backoff.Permanent(fmt.Errorf("failed inspect or container %q not running: %w", result.Container.ID, err))
+			return struct{}{}, backoff.Permanent(fmt.Errorf("failed inspect or container %q not running: %w", result.Container.ID, err))
 		}
 
 		c, err := connect(ctx, pieces[0], portInt)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
 		if c == nil {
-			return fmt.Errorf("service adapter returned nil error and config")
+			return struct{}{}, fmt.Errorf("service adapter returned nil error and config")
 		}
 		config = c
-		return nil
-	}, bo)
+		return struct{}{}, nil
+	}, backoff.WithBackOff(bo), backoff.WithMaxElapsedTime(2*time.Minute))
+	err = backoff.LastError(err)
 	if err != nil {
 		if !d.RunOptions.DoNotAutoRemove {
 			cleanup()

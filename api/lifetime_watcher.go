@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 )
 
 var (
@@ -280,6 +280,7 @@ func (r *LifetimeWatcher) doRenewWithOptions(tokenMode bool, nonRenewable bool, 
 	priorDuration := time.Duration(initLeaseDuration) * time.Second
 	r.calculateGrace(priorDuration, time.Duration(r.increment)*time.Second)
 	var errorBackoff backoff.BackOff
+	var errorBackoffDeadline time.Time
 
 	for {
 		// Check if we are stopped.
@@ -322,16 +323,16 @@ func (r *LifetimeWatcher) doRenewWithOptions(tokenMode bool, nonRenewable bool, 
 				// Calculate remaining duration until initial token lease expires
 				remainingLeaseDuration = initialTime.Add(time.Duration(initLeaseDuration) * time.Second).Sub(time.Now())
 				if errorBackoff == nil {
-					// We are using the constructor rather than a struct literal: it sets Stop,
-					// without which NextBackOff returns 0 once MaxElapsedTime is
-					// exceeded and renewals are retried in a tight loop.
-					errorBackoff = backoff.NewExponentialBackOff(
-						backoff.WithInitialInterval(initialRetryInterval),
-						backoff.WithRandomizationFactor(backoff.DefaultRandomizationFactor),
-						backoff.WithMultiplier(2),
-						backoff.WithMaxInterval(5*time.Minute),
-						backoff.WithMaxElapsedTime(remainingLeaseDuration),
-					)
+					errorBackoff = &backoff.ExponentialBackOff{
+						InitialInterval:     initialRetryInterval,
+						RandomizationFactor: backoff.DefaultRandomizationFactor,
+						Multiplier:          2,
+						MaxInterval:         5 * time.Minute,
+					}
+					errorBackoff.Reset()
+					// Stop backing off once the next retry would land past the
+					// lease's remaining duration, measured from the first failure.
+					errorBackoffDeadline = time.Now().Add(remainingLeaseDuration)
 				}
 				break
 			}
@@ -368,6 +369,9 @@ func (r *LifetimeWatcher) doRenewWithOptions(tokenMode bool, nonRenewable bool, 
 			sleepDuration = r.calculateSleepDuration(remainingLeaseDuration, priorDuration)
 		} else {
 			sleepDuration = errorBackoff.NextBackOff()
+			if time.Now().Add(sleepDuration).After(errorBackoffDeadline) {
+				sleepDuration = backoff.Stop
+			}
 			// If the next retry would come too late, after the lease expires or
 			// inside the grace period, retry once more just before the grace
 			// period begins rather than giving up after a single failure.
