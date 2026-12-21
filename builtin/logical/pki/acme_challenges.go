@@ -227,6 +227,9 @@ func ValidateHTTP01Challenge(domain string, token string, thumbprint string, con
 	}
 
 	transport := &http.Transport{
+		// Honor HTTP_PROXY, HTTPS_PROXY, and NO_PROXY environment variables.
+		Proxy: http.ProxyFromEnvironment,
+
 		// Only a single request is sent to this server as we do not do any
 		// batching of validation attempts. There is no need to do an HTTP
 		// KeepAlive as a result.
