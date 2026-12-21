@@ -1,0 +1,3 @@
+```release-note:bug
+serviceregistration/kubernetes: Use the refreshed ServiceAccount token when retrying requests after a 401 or 403 response.
+```
