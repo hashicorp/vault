@@ -6251,7 +6251,19 @@ type SealBackendStatusResponse struct {
 	FullyWrapped   bool                `json:"fully_wrapped"`
 }
 
+// raftUnsealInProgressWarning is returned with the seal status of a node that
+// is joining a raft cluster once its unseal key has been accepted. Such a node
+// attempts the unseal in the background, so it reports as sealed with no
+// unseal progress in the meantime even though no further keys are needed.
+const raftUnsealInProgressWarning = "Unseal key accepted. This node is joining a raft cluster, " +
+	"so the unseal is attempted in the background after it receives data from the leader. " +
+	"Check the seal status again; if the node stays sealed, check its server logs."
+
 func (core *Core) GetSealStatus(ctx context.Context, lock bool) (*SealStatusResponse, error) {
+	// Read this before the sealed state: the background unseal clears it only
+	// after the node is unsealed, so reading it second could report a sealed
+	// node with neither unseal progress nor the warning.
+	raftUnsealInProgress := core.raftUnsealInProgress.Load() > 0
 	sealed := core.Sealed()
 
 	initialized, err := core.Initialized(ctx)
@@ -6350,6 +6362,10 @@ func (core *Core) GetSealStatus(ctx context.Context, lock bool) (*SealStatusResp
 
 	if redactClusterName {
 		s.ClusterName = ""
+	}
+
+	if sealed && raftUnsealInProgress {
+		s.Warnings = append(s.Warnings, raftUnsealInProgressWarning)
 	}
 
 	return s, nil

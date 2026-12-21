@@ -7491,6 +7491,45 @@ func TestGetSealStatus_RedactionSettings(t *testing.T) {
 	assert.Empty(t, resp.ClusterName)
 }
 
+// TestGetSealStatus_RaftUnsealInProgressWarning verifies that the seal status
+// carries a warning only while the node is sealed and a raft join is finishing
+// its unseal in the background.
+func TestGetSealStatus_RaftUnsealInProgressWarning(t *testing.T) {
+	t.Parallel()
+
+	core, _, token := TestCoreUnsealed(t)
+	ctx := context.Background()
+
+	// Unsealed, even with a background unseal still winding down: no warning.
+	core.raftUnsealInProgress.Add(1)
+	resp, err := core.GetSealStatus(ctx, true)
+	require.NoError(t, err)
+	require.False(t, resp.Sealed)
+	require.Empty(t, resp.Warnings)
+
+	require.NoError(t, core.Seal(token))
+
+	// Sealed while the background unseal is in progress: warning.
+	resp, err = core.GetSealStatus(ctx, true)
+	require.NoError(t, err)
+	require.True(t, resp.Sealed)
+	require.Equal(t, []string{raftUnsealInProgressWarning}, resp.Warnings)
+
+	// A second, overlapping attempt ending must not hide the first one.
+	core.raftUnsealInProgress.Add(1)
+	core.raftUnsealInProgress.Add(-1)
+	resp, err = core.GetSealStatus(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{raftUnsealInProgressWarning}, resp.Warnings)
+
+	// Sealed with no background unseal: no warning.
+	core.raftUnsealInProgress.Add(-1)
+	resp, err = core.GetSealStatus(ctx, true)
+	require.NoError(t, err)
+	require.True(t, resp.Sealed)
+	require.Empty(t, resp.Warnings)
+}
+
 // TestWellKnownSysApi verifies the GET/LIST endpoints of /sys/well-known and /sys/well-known/<label>
 func TestWellKnownSysApi(t *testing.T) {
 	c, _, _ := TestCoreUnsealed(t)
