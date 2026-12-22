@@ -1,0 +1,3 @@
+```release-note:bug
+core: Limit password policy listing to its storage prefix instead of scanning unrelated system data and leases.
+```
