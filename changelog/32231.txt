@@ -1,0 +1,3 @@
+```release-note:bug
+storage/gcs: Fix the HA lock so that a node that can no longer renew it, or finds it held by another node, gives up leadership instead of leaving two active nodes.
+```

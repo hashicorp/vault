@@ -53,6 +53,10 @@ var (
 
 	// metricLockValue is the metric to register for a lock create/update.
 	metricLockValue = []string{"gcs", "lock", "value"}
+
+	// errLockLost is returned when renewing a lock that is held by another
+	// identity or no longer exists.
+	errLockLost = errors.New("lock is no longer held by this identity")
 )
 
 // Lock is the HA lock.
@@ -80,6 +84,11 @@ type Lock struct {
 	stopCh   chan struct{}
 	stopped  bool
 	stopLock sync.Mutex
+
+	// lastRenewed is the timestamp in the lock record of the last successful
+	// acquisition or renewal. It is only used by the goroutine that renews the
+	// lock, once the lock is acquired.
+	lastRenewed time.Time
 
 	// Allow modifying the Lock durations for ease of unit testing.
 	renewInterval      time.Duration
@@ -240,7 +249,9 @@ func (l *Lock) attemptLock(stopCh <-chan struct{}) (bool, error) {
 	for {
 		select {
 		case <-ticker.C:
-			acquired, err := l.writeLock()
+			ctx, cancel := l.contextWithStop(context.Background())
+			acquired, timestamp, err := l.writeLock(ctx, false)
+			cancel()
 			if err != nil {
 				return false, fmt.Errorf("attempt lock: %w", err)
 			}
@@ -248,6 +259,7 @@ func (l *Lock) attemptLock(stopCh <-chan struct{}) (bool, error) {
 				continue
 			}
 
+			l.lastRenewed = timestamp
 			return true, nil
 		case <-stopCh:
 			return false, nil
@@ -255,18 +267,80 @@ func (l *Lock) attemptLock(stopCh <-chan struct{}) (bool, error) {
 	}
 }
 
-// renewLock renews the given lock until the channel is closed.
+// renewLock renews the given lock until the channel is closed. It gives up the
+// lock if another identity holds it or it no longer exists, or if it cannot
+// renew the lock before other nodes may consider it expired.
 func (l *Lock) renewLock() {
 	ticker := time.NewTicker(l.renewInterval)
 	defer ticker.Stop()
 
 	for {
-		select {
-		case <-ticker.C:
-			l.writeLock()
-		case <-l.stopCh:
+		// Other nodes may take the lock once it is older than the TTL. Give it up
+		// one renewal interval before that, so that this node stops acting as the
+		// lock holder before another node can become one.
+		deadline := l.lastRenewed.Add(l.ttl - l.renewInterval)
+		if !time.Now().Before(deadline) {
+			l.backend.logger.Error("lock was not renewed before it could expire, giving it up",
+				"key", l.key, "last_renewed", l.lastRenewed)
+			l.stop()
 			return
 		}
+		expired := time.NewTimer(time.Until(deadline))
+
+		select {
+		case <-ticker.C:
+			expired.Stop()
+
+			// The request must not outlive the deadline: a hung request would
+			// otherwise keep this node holding the lock after it may have expired.
+			ctx, cancel := l.contextWithStop(context.Background())
+			ctx, cancelDeadline := context.WithDeadline(ctx, deadline)
+			renewed, timestamp, err := l.writeLock(ctx, true)
+			cancelDeadline()
+			cancel()
+
+			switch {
+			case errors.Is(err, errLockLost):
+				l.backend.logger.Warn("lock is held by another identity or was deleted, giving it up", "key", l.key)
+				l.stop()
+				return
+			case err != nil:
+				l.backend.logger.Warn("failed to renew lock", "key", l.key, "error", err)
+			case renewed:
+				l.lastRenewed = timestamp
+			}
+		case <-expired.C:
+			// Gives up the lock at the top of the loop.
+		case <-l.stopCh:
+			expired.Stop()
+			return
+		}
+	}
+}
+
+// contextWithStop returns a copy of ctx that is canceled when the lock is
+// stopped, so that requests in flight end when the lock is lost or released.
+func (l *Lock) contextWithStop(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	stopCh := l.stopCh
+	go func() {
+		select {
+		case <-stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// stop closes the stop channel, which signals that the lock is lost, unless it
+// is already closed.
+func (l *Lock) stop() {
+	l.stopLock.Lock()
+	defer l.stopLock.Unlock()
+	if !l.stopped {
+		l.stopped = true
+		close(l.stopCh)
 	}
 }
 
@@ -312,68 +386,62 @@ OUTER:
 		}
 	}
 
-	l.stopLock.Lock()
-	defer l.stopLock.Unlock()
-	if !l.stopped {
-		l.stopped = true
-		close(l.stopCh)
-	}
+	l.stop()
 }
 
 // writeLock writes the given lock using the following algorithm:
 //
 // - lock does not exist
-//   - write the lock
+//   - when renewing, the lock is lost
+//   - otherwise, write the lock
 //
 // - lock exists
-//   - if key is empty or identity is the same or timestamp exceeds TTL
-//   - update the lock to self
-func (l *Lock) writeLock() (bool, error) {
-	// Create a transaction to read and the update (maybe)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// The operation may be retried, so we need to stop it if we lose leadership.
-	go func() {
-		select {
-		case <-l.stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
+//   - when renewing, update the lock to self if the identity is the same;
+//     otherwise the lock is lost
+//   - otherwise, if key is empty or identity is the same or timestamp exceeds
+//     TTL, update the lock to self
+//
+// It returns whether the lock was written and the timestamp written to it. When
+// renewing a lost lock, it returns errLockLost.
+func (l *Lock) writeLock(ctx context.Context, renew bool) (bool, time.Time, error) {
 	// Build up the list of conditions
 	var conds storage.Conditions
 
 	// Read the record
 	r, err := l.get(ctx)
 	if err != nil {
-		return false, fmt.Errorf("write lock: %w", err)
+		return false, time.Time{}, fmt.Errorf("write lock: %w", err)
 	}
-	if r != nil {
+	switch {
+	case renew && (r == nil || r.Identity != l.identity):
+		// A renewal must never take over the lock, even an expired one: another
+		// identity may have acquired it in the meantime, so this one has lost it.
+		return false, time.Time{}, errLockLost
+	case r != nil:
 		// If the key is empty or the identity is ours or the ttl expired, we can
 		// write. Otherwise, return now because we cannot.
 		if r.Key != "" && r.Identity != l.identity && time.Now().UTC().Sub(r.Timestamp) < l.ttl {
-			return false, nil
+			return false, time.Time{}, nil
 		}
 
 		// CAS operation
 		conds.GenerationMatch = r.attrs.Generation
 		conds.MetagenerationMatch = r.attrs.Metageneration
-	} else {
+	default:
 		// Ensure no one created while we were working
 		conds.DoesNotExist = true
 	}
 
 	// Update the lock to now
+	timestamp := time.Now().UTC()
 	lockData, err := json.Marshal(&LockRecord{
 		Key:       l.key,
 		Value:     l.value,
 		Identity:  l.identity,
-		Timestamp: time.Now().UTC(),
+		Timestamp: timestamp,
 	})
 	if err != nil {
-		return false, fmt.Errorf("write lock: failed to encode JSON: %w", err)
+		return false, time.Time{}, fmt.Errorf("write lock: failed to encode JSON: %w", err)
 	}
 
 	// Write the object
@@ -386,12 +454,12 @@ func (l *Lock) writeLock() (bool, error) {
 	if err := w.Close(); err != nil {
 		// If the pre-condition failed, it means that we already have a lock.
 		if terr, ok := err.(*googleapi.Error); ok && terr.Code == 412 {
-			return false, nil
+			return false, time.Time{}, nil
 		}
-		return false, err
+		return false, time.Time{}, err
 	}
 
-	return true, nil
+	return true, timestamp, nil
 }
 
 // get retrieves the value for the lock.
