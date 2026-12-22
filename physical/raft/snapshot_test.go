@@ -46,7 +46,7 @@ func addPeer(t *testing.T, leader, follower *RaftBackend) {
 		t.Fatal(err)
 	}
 
-	err = follower.Bootstrap(peers)
+	err = follower.BootstrapForJoin(peers)
 	if err != nil {
 		t.Fatal(err)
 	}

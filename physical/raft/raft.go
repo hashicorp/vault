@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -1039,6 +1040,17 @@ func (b *RaftBackend) SetServerAddressProvider(provider raft.ServerAddressProvid
 	b.l.Lock()
 	b.serverAddressProvider = provider
 	b.l.Unlock()
+}
+
+// BootstrapForJoin prepares the local configuration for a node joining an
+// existing cluster. The temporary configuration must not list the joiner:
+// the removal checker would otherwise treat older configurations replayed
+// before its real admission as proof that it was removed.
+func (b *RaftBackend) BootstrapForJoin(peers []Peer) error {
+	peers = slices.DeleteFunc(slices.Clone(peers), func(peer Peer) bool {
+		return peer.ID == b.localID
+	})
+	return b.Bootstrap(peers)
 }
 
 // Bootstrap prepares the given peers to be part of the raft cluster

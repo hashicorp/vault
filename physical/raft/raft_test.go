@@ -883,6 +883,73 @@ func TestRaft_TransactionalBackend_ThreeNode(t *testing.T) {
 	})
 }
 
+func TestRaft_RemovedCheckerDuringJoinReplay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	newNode := func(bootstrap bool) *RaftBackend {
+		node, _ := GetRaftWithConfig(t, bootstrap, false, map[string]string{"performance_multiplier": "1"})
+		t.Cleanup(func() {
+			require.NoError(t, node.TeardownCluster(nil))
+			require.NoError(t, node.Close())
+		})
+		return node
+	}
+	leader, second, joining := newNode(true), newNode(false), newNode(false)
+	addPeer(t, leader, second)
+
+	leaderID, joiningID := raft.ServerID(leader.NodeID()), raft.ServerID(joining.NodeID())
+	leaderAddr, joiningAddr := raft.ServerAddress(leader.NodeID()), raft.ServerAddress(joining.NodeID())
+	admission := leader.raft.AddNonvoter(joiningID, joiningAddr, 0, 5*time.Second)
+	require.NoError(t, admission.Error())
+	peers, err := leader.Peers(ctx)
+	require.NoError(t, err)
+	require.NoError(t, joining.BootstrapForJoin(peers))
+	joinCtx, cancelJoin := context.WithCancel(ctx)
+	defer cancelJoin()
+	require.NoError(t, joining.SetupCluster(joinCtx, SetupOpts{}))
+
+	// Hold normal replication so the checker samples the temporary membership.
+	require.Never(t, joining.IsRemoved, 2100*time.Millisecond, 50*time.Millisecond)
+
+	// Deliver only the real leader history preceding the joiner's admission.
+	// It includes the second node's admission, which does not list the joiner.
+	_, tx := raft.NewInmemTransport(leaderAddr)
+	t.Cleanup(func() { require.NoError(t, tx.Close()) })
+	tx.Connect(joiningAddr, joining.raftTransport)
+	require.Greater(t, admission.Index(), uint64(2))
+	var entries []*raft.Log
+	for index := uint64(2); index < admission.Index(); index++ {
+		entry := new(raft.Log)
+		require.NoError(t, leader.logStore.GetLog(index, entry))
+		entries = append(entries, entry)
+	}
+	var replay raft.AppendEntriesResponse
+	require.NoError(t, tx.AppendEntries(joiningID, joiningAddr, &raft.AppendEntriesRequest{
+		RPCHeader:         raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte(leaderID), Addr: []byte(leaderAddr)},
+		Term:              entries[len(entries)-1].Term,
+		PrevLogEntry:      1,
+		PrevLogTerm:       1,
+		Entries:           entries,
+		LeaderCommitIndex: admission.Index() - 1,
+	}, &replay))
+	require.True(t, replay.Success)
+	ensureCommitApplied(t, admission.Index()-1, joining)
+	require.Never(t, joining.IsRemoved, 2100*time.Millisecond, 50*time.Millisecond,
+		"replaying membership before admission must not mark a joiner removed")
+
+	// Restart from disk before admitting the node through normal replication.
+	cancelJoin()
+	require.NoError(t, joining.TeardownCluster(nil))
+	require.NoError(t, joining.SetupCluster(ctx, SetupOpts{}))
+	leader.raftTransport.(*raft.InmemTransport).Connect(joiningAddr, joining.raftTransport)
+	joining.raftTransport.(*raft.InmemTransport).Connect(leaderAddr, leader.raftTransport)
+	ensureCommitApplied(t, admission.Index(), joining)
+	require.Never(t, joining.IsRemoved, 2100*time.Millisecond, 50*time.Millisecond)
+	require.NoError(t, leader.RemovePeer(ctx, joining.NodeID()))
+	require.Eventually(t, joining.IsRemoved, 10*time.Second, 50*time.Millisecond,
+		"genuine removal of an admitted nonvoter must still be honored")
+}
+
 // TestRaft_Removed creates a 3 node cluster and checks that the nodes are not
 // removed, then verifies that node3 marks itself as removed when it gets
 // removed from the cluster
