@@ -472,6 +472,35 @@ func TestCert_RoleResolveOCSP(t *testing.T) {
 	}
 }
 
+// TestBackend_MatchesConstraintsUsesRoleOCSPFailMode verifies that an OCSP network failure is evaluated with the actual role's fail mode
+// rather than a configuration merged from other roles
+func TestBackend_MatchesConstraintsUsesRoleOCSPFailMode(t *testing.T) {
+	t.Parallel()
+
+	caTLS, leafTLS, _ := createCertAndKey(t)
+	b := testFactory(t).(*backend)
+
+	role := &ParsedCert{
+		Entry: &CertEntry{
+			OcspEnabled:         true,
+			OcspFailOpen:        false,
+			OcspServersOverride: []string{"http://127.0.0.1:1"},
+			OcspMaxRetries:      0,
+		},
+		Certificates: []*x509.Certificate{caTLS.Leaf},
+	}
+
+	matches, err := b.matchesConstraints(
+		context.Background(),
+		leafTLS.Leaf,
+		[]*x509.Certificate{leafTLS.Leaf, caTLS.Leaf},
+		role,
+	)
+
+	require.Error(t, err)
+	require.False(t, matches)
+}
+
 // TestCert_OcspCaCertificatesNotTrustedForLogin verifies that certificates in
 // ocsp_ca_certificates are only used to verify OCSP responses and never act as
 // trust anchors for login. A client issued by a CA that appears only in

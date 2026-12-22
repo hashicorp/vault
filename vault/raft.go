@@ -1392,6 +1392,15 @@ func (c *Core) isRaftHAOnly() bool {
 	return isRaftHA && !isRaftStorage
 }
 
+// validateRaftChallenge rejects a decrypted bootstrap challenge unless it is the 16
+// random bytes a leader generates.
+func validateRaftChallenge(plaintext []byte) error {
+	if len(plaintext) != answerSize {
+		return errors.New("invalid raft bootstrap challenge")
+	}
+	return nil
+}
+
 func (c *Core) joinRaftSendAnswer(ctx context.Context, sealAccess seal.Access, raftInfo *raftInformation) error {
 	if raftInfo.challenge == nil {
 		return errors.New("raft challenge is nil")
@@ -1425,6 +1434,9 @@ func (c *Core) joinRaftSendAnswer(ctx context.Context, sealAccess seal.Access, r
 	plaintext, err := sealer.Open(context.Background(), raftInfo.challenge)
 	if err != nil {
 		return fmt.Errorf("error decrypting challenge: %w", err)
+	}
+	if err := validateRaftChallenge(plaintext); err != nil {
+		return err
 	}
 
 	answerReq := raftInfo.leaderClient.NewRequest("PUT", "/v1/sys/storage/raft/bootstrap/answer")

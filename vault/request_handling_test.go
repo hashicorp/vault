@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/hashicorp/vault/builtin/credential/approle"
 	credUserpass "github.com/hashicorp/vault/builtin/credential/userpass"
 	"github.com/hashicorp/vault/helper/identity"
+	"github.com/hashicorp/vault/internalshared/configutil"
 	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/require"
@@ -1760,4 +1762,90 @@ func TestRequestHandling_handleCancelableTestNumericToken(t *testing.T) {
 	require.True(t, resp != nil && err != nil)
 	require.ErrorContains(t, err, logical.ErrPermissionDenied.Error())
 	require.ErrorContains(t, resp.Error(), "invalid token")
+}
+
+// TestRequestHandling_NextFailedLoginInfo verifies how a failed login attempt
+// updates the failure count. The first failure starts the count at 1. A
+// failure within the counter reset duration of the previous one increments
+// it. A failure after that duration has passed starts a new count.
+func TestRequestHandling_NextFailedLoginInfo(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(1_700_000_000, 0)
+	counterReset := 15 * time.Minute
+	failedAgo := func(d time.Duration) int { return int(now.Add(-d).Unix()) }
+
+	tests := []struct {
+		name    string
+		current *FailedLoginInfo
+		want    FailedLoginInfo
+	}{
+		{
+			name:    "first failure",
+			current: nil,
+			want:    FailedLoginInfo{count: 1, lastFailedLoginTime: int(now.Unix())},
+		},
+		{
+			name:    "within counter reset duration",
+			current: &FailedLoginInfo{count: 3, lastFailedLoginTime: failedAgo(time.Minute)},
+			want:    FailedLoginInfo{count: 4, lastFailedLoginTime: int(now.Unix())},
+		},
+		{
+			name:    "exactly at counter reset duration",
+			current: &FailedLoginInfo{count: 3, lastFailedLoginTime: failedAgo(counterReset)},
+			want:    FailedLoginInfo{count: 4, lastFailedLoginTime: int(now.Unix())},
+		},
+		{
+			name:    "after counter reset duration",
+			current: &FailedLoginInfo{count: 3, lastFailedLoginTime: failedAgo(counterReset + time.Second)},
+			want:    FailedLoginInfo{count: 1, lastFailedLoginTime: int(now.Unix())},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, nextFailedLoginInfo(tt.current, now, counterReset))
+		})
+	}
+}
+
+// TestRequestHandling_LocalRecordUserFailedLogin_Concurrent verifies that
+// failed logins recorded at the same time are all counted, and that reaching
+// the lockout threshold persists the lockout. Counting them with a separate
+// read and write loses updates, so the final count falls short.
+func TestRequestHandling_LocalRecordUserFailedLogin_Concurrent(t *testing.T) {
+	t.Parallel()
+
+	cluster := NewTestCluster(t, nil, &TestClusterOptions{NumCores: 1})
+	core := cluster.Cores[0].Core
+	ctx := namespace.RootContext(t.Context())
+
+	// An unknown mount accessor gets the default user lockout configuration.
+	userKey := FailedLoginUser{aliasName: "alice", mountAccessor: "auth_unknown_accessor"}
+
+	// Far more failures than the default lockout threshold, so they overlap
+	// heavily and reach the threshold.
+	const failures = 100 * configutil.UserLockoutThresholdDefault
+	errs := make([]error, failures)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range failures {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = core.LocalRecordUserFailedLogin(ctx, userKey)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+
+	info := core.LocalGetUserFailedLoginInfo(ctx, userKey)
+	require.NotNil(t, info)
+	require.Equal(t, uint(failures), info.count)
+
+	lockoutPath := coreLockedUsersPath + namespace.RootNamespaceID + "/" + userKey.mountAccessor + "/" + userKey.aliasName
+	entry, err := core.barrier.Get(ctx, lockoutPath)
+	require.NoError(t, err)
+	require.NotNil(t, entry, "reaching the lockout threshold must persist the lockout")
 }

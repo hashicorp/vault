@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -41,7 +41,7 @@ import (
 	"github.com/hashicorp/vault/vault/quotas"
 	ttlcache "github.com/jellydator/ttlcache/v3"
 	"github.com/mitchellh/mapstructure"
-	"github.com/okta/okta-sdk-golang/v5/okta"
+	"github.com/okta/okta-sdk-golang/v6/okta"
 	otplib "github.com/pquerna/otp"
 	totplib "github.com/pquerna/otp/totp"
 )
@@ -732,8 +732,11 @@ func (b *LoginMFABackend) handleMFALoginValidate(ctx context.Context, req *logic
 	}
 
 	entity, err := b.Core.fetchEntity(cachedResponseAuth.CachedAuth.EntityID, true)
-	if err != nil || entity == nil {
+	if err != nil {
 		return nil, fmt.Errorf("MFA validation failed. entity not found: %v", err)
+	}
+	if entity == nil || entity.Disabled {
+		return logical.ErrorResponse(logical.ErrPermissionDenied.Error()), logical.ErrPermissionDenied
 	}
 
 	// finding the MFAEnforcement config that matches our ns. ns could be root as well
@@ -2181,7 +2184,7 @@ func (c *Core) validateOkta(ctx context.Context, mConfig *mfa.Config, username s
 		// the other ones are nil. This is (probably) because the structure of the returned JSON
 		// varies based on what the factor status is.
 		switch {
-		case result.UserFactorPushTransactionWaiting != nil:
+		case result.UserFactorPushTransactionWaitingNMC != nil, result.UserFactorPushTransactionWaitingNoNMC != nil:
 		case result.UserFactorPushTransaction != nil:
 			return nil
 		case result.UserFactorPushTransactionRejected != nil:

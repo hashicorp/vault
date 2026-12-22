@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/vault/sdk/framework"
+	"github.com/hashicorp/vault/sdk/helper/locksutil"
 	"github.com/hashicorp/vault/sdk/logical"
 )
 
@@ -41,7 +42,15 @@ func (b *backend) secretOTPRevoke(ctx context.Context, req *logical.Request, d *
 	if err != nil {
 		return nil, err
 	}
-	err = req.Storage.Delete(ctx, "otp/"+salt.SaltID(otp))
+	otpSalted := salt.SaltID(otp)
+
+	// Take the same per-OTP lock as verify and create, so that revoking an OTP
+	// cannot interleave with consuming it.
+	lock := locksutil.LockForKey(b.otpLocks, otpSalted)
+	lock.Lock()
+	defer lock.Unlock()
+
+	err = req.Storage.Delete(ctx, "otp/"+otpSalted)
 	if err != nil {
 		return nil, err
 	}
