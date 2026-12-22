@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	server "github.com/hashicorp/vault/helper/serverconfig"
 	"github.com/hashicorp/vault/helper/testhelpers/corehelpers"
 	"github.com/hashicorp/vault/internalshared/configutil"
@@ -756,4 +757,79 @@ func TestSIGHUP_ServiceRegistrationConfigReload(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServer_ReloadLogLevel(t *testing.T) {
+	baseHCL := `
+storage "inmem" {}
+listener "tcp" {
+  address     = "127.0.0.1:0"
+  tls_disable = true
+}
+disable_mlock = true
+`
+	runReload := func(t *testing.T, initialHCL, reloadedHCL string, extraArgs []string, envLevel string, wantInitial, wantReloaded hclog.Level) {
+		t.Helper()
+		if envLevel != "" {
+			t.Setenv("VAULT_LOG_LEVEL", envLevel)
+		}
+		td := t.TempDir()
+		cfgPath := filepath.Join(td, "vault.hcl")
+		if err := os.WriteFile(cfgPath, []byte(initialHCL), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ui, cmd := testServerCommand(t)
+		args := append([]string{"-config", cfgPath}, extraArgs...)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if code := cmd.Run(args); code != 0 {
+				t.Errorf("got non-zero exit status %d: %s%s", code, ui.ErrorWriter.String(), ui.OutputWriter.String())
+			}
+		}()
+
+		select {
+		case <-cmd.startedCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timeout waiting for server start")
+		}
+		defer func() {
+			cmd.ShutdownCh <- struct{}{}
+			wg.Wait()
+		}()
+
+		if got := cmd.logger.GetLevel(); got != wantInitial {
+			t.Fatalf("initial log level: got %v, want %v", got, wantInitial)
+		}
+
+		if err := os.WriteFile(cfgPath, []byte(reloadedHCL), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd.SighupCh <- struct{}{}
+		select {
+		case <-cmd.reloadedCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timeout waiting for SIGHUP reload")
+		}
+
+		if got := cmd.logger.GetLevel(); got != wantReloaded {
+			t.Fatalf("reloaded log level: got %v, want %v", got, wantReloaded)
+		}
+	}
+
+	t.Run("removing log_level resets to default info", func(t *testing.T) {
+		runReload(t, baseHCL+"log_level = \"debug\"\n", baseHCL, nil, "", hclog.Debug, hclog.Info)
+	})
+
+	t.Run("cli -log-level flag takes precedence over config on reload", func(t *testing.T) {
+		hcl := baseHCL + "log_level = \"debug\"\n"
+		runReload(t, hcl, hcl, []string{"-log-level=warn"}, "", hclog.Warn, hclog.Warn)
+	})
+
+	t.Run("VAULT_LOG_LEVEL env var takes precedence over config on reload", func(t *testing.T) {
+		hcl := baseHCL + "log_level = \"debug\"\n"
+		runReload(t, hcl, hcl, nil, "warn", hclog.Warn, hclog.Warn)
+	})
 }
