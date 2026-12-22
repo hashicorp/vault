@@ -1,0 +1,3 @@
+```release-note:improvement
+secrets/pki: Avoid parsing PKCS#8 private keys twice when loading CA bundles.
+```
