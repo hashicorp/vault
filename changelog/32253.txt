@@ -1,0 +1,3 @@
+```release-note:bug
+storage/raft: Prevent a joining node from falsely marking itself removed while replaying earlier Raft membership changes.
+```
