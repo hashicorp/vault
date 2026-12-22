@@ -522,3 +522,46 @@ func TestAuthHandler_HeaderNotAccumulatedAcrossReauthCycles(t *testing.T) {
 			"cycle %d: expected header value %q, got %q - stale header may have been sent", i+1, expected, val)
 	}
 }
+
+// TestAuthHandler_PreloadedTokenNotSentOnLogin checks that a rejected preloaded
+// token is not sent with the login that replaces it.
+func TestAuthHandler_PreloadedTokenNotSentOnLogin(t *testing.T) {
+	mockServer := newMockVaultServerWithHeaderCapture(api.AuthHeaderName)
+	defer mockServer.Close()
+	mockServer.statusCode = http.StatusForbidden
+	mockServer.errorMsg = "permission denied"
+	mockServer.failCount = 1
+
+	config := api.DefaultConfig()
+	config.Address = mockServer.URL()
+	client, err := api.NewClient(config)
+	require.NoError(t, err)
+	client.ClearToken()
+
+	ah := auth.NewAuthHandler(&auth.AuthHandlerConfig{
+		Logger:     logging.NewVaultLogger(hclog.Trace),
+		Client:     client,
+		Token:      createMockToken(t),
+		MinBackoff: 10 * time.Millisecond,
+		MaxBackoff: 50 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ah.Run(ctx, &mockAuthMethodWithTracking{authCalled: make(chan struct{}, 10)})
+	}()
+
+	select {
+	case <-mockServer.loginCalled:
+	case err := <-errCh:
+		t.Fatalf("auth handler returned before logging in: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for login")
+	}
+
+	require.Equal(t, 1, mockServer.GetLookupSelfCalls())
+	require.Empty(t, mockServer.CapturedHeaders(), "login was sent with the preloaded token")
+}

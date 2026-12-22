@@ -302,9 +302,19 @@ func (ah *AuthHandler) Run(ctx context.Context, am AuthMethod) error {
 
 			first = false
 			ah.logger.Debug("lookup-self with preloaded token")
-			clientToUse.SetToken(ah.token)
 
-			secret, err = clientToUse.Auth().Token().LookupSelfWithContext(ctx)
+			// Use a separate client so the preloaded token isn't left on the
+			// shared one and sent with later logins. Vault rejects a login
+			// carrying a token whose entity was deleted, so re-authentication
+			// would never succeed.
+			lookupClient, cloneErr := clientToUse.CloneWithHeaders()
+			if cloneErr != nil {
+				ah.logger.Error("failed to clone client to perform preloaded token lookup")
+				return cloneErr
+			}
+			lookupClient.SetToken(ah.token)
+
+			secret, err = lookupClient.Auth().Token().LookupSelfWithContext(ctx)
 			if err != nil {
 				// Classify and handle error based on type
 				if ah.isTransientError(ctx, err) {
