@@ -1457,7 +1457,7 @@ func (c *Core) joinRaftSendAnswer(ctx context.Context, sealAccess seal.Access, r
 	if answerResp.Data.AutoloadedLicense && !c.entIsLicenseAutoloaded() {
 		return ErrJoinWithoutAutoloading
 	}
-	if err := raftBackend.Bootstrap(answerResp.Data.Peers); err != nil {
+	if err := raftBackend.BootstrapForJoin(answerResp.Data.Peers); err != nil {
 		return err
 	}
 
