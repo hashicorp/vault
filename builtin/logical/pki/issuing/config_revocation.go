@@ -28,6 +28,24 @@ type InternalCRLConfigEntry struct {
 	UseGlobalQueue        bool                `json:"cross_cluster_revocation"`
 }
 
+// PruneIssuerReferences removes mappings for deleted issuers and returns the CRLs
+// still referenced by at least one listed issuer.
+func (config *InternalCRLConfigEntry) PruneIssuerReferences(issuers []IssuerID) map[CrlID]struct{} {
+	listed := make(map[IssuerID]struct{}, len(issuers))
+	for _, id := range issuers {
+		listed[id] = struct{}{}
+	}
+	referenced := make(map[CrlID]struct{})
+	for id, crl := range config.IssuerIDCRLMap {
+		if _, ok := listed[id]; !ok {
+			delete(config.IssuerIDCRLMap, id)
+			continue
+		}
+		referenced[crl] = struct{}{}
+	}
+	return referenced
+}
+
 type CrlID string
 
 func (p CrlID) String() string {

@@ -1,0 +1,3 @@
+```release-note:improvement
+secrets/pki: Reduce the time spent pruning stale CRL references for mounts with many issuers.
+```
