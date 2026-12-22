@@ -1,0 +1,3 @@
+```release-note:bug
+agent/proxy: Fix auto-auth failing to log in again when a token restored from the persistent cache belongs to a deleted entity.
+```
