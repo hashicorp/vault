@@ -93,7 +93,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-ldap/ldap/v3 v3.4.13
 	github.com/go-sql-driver/mysql v1.10.0
-	github.com/go-test/deep v1.1.1
+	github.com/go-test/deep v1.1.2
 	github.com/go-zookeeper/zk v1.0.3
 	github.com/gocql/gocql v1.0.0
 	github.com/golang-jwt/jwt/v4 v4.5.2
@@ -174,7 +174,7 @@ require (
 	github.com/hashicorp/vault-plugin-secrets-gcpkms v0.25.1
 	github.com/hashicorp/vault-plugin-secrets-kubernetes v0.14.1
 	github.com/hashicorp/vault-plugin-secrets-kv v0.27.1
-	github.com/hashicorp/vault-plugin-secrets-mongodbatlas v0.18.1
+	github.com/hashicorp/vault-plugin-secrets-mongodbatlas v0.18.2-0.20261201002740-96fd30eed116
 	github.com/hashicorp/vault-plugin-secrets-openldap v0.19.0
 	github.com/hashicorp/vault-plugin-secrets-terraform v0.15.1
 	github.com/hashicorp/vault-testing-stepwise v0.3.4
@@ -508,7 +508,7 @@ require (
 	github.com/moby/term v0.5.2 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
-	github.com/mongodb-forks/digest v1.1.0 // indirect
+	github.com/mongodb-forks/digest v1.2.1 // indirect
 	github.com/montanaflynn/stats v0.7.1 // indirect
 	github.com/mtibben/percent v0.2.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
