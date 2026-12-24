@@ -8,7 +8,7 @@ module github.com/hashicorp/vault/api
 go 1.26.11
 
 require (
-	github.com/cenkalti/backoff/v7 v7.1.0
+	github.com/cenkalti/backoff/v7 v7.1.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-test/deep v1.1.1
 	github.com/hashicorp/errwrap v1.1.0
