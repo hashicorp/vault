@@ -934,6 +934,7 @@ func testConfig_Sanitized(t *testing.T) {
 		"enable_unauthenticated_access":  []string(nil),
 		"deny_slash_in_templated_paths":  false,
 		"disable_goroutine_trace_dump":   false,
+		"disable_billing_metrics":        false,
 	}
 
 	addExpectedEntSanitizedConfig(expected, []string{"http"})

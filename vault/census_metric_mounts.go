@@ -54,15 +54,46 @@ type MountMetrics struct {
 // MountAttributionMap is a map from mount_accessor to mount metadata for attribution
 type MountAttributionMap map[string]logical.MountAttribution
 
+type mountSnapshot struct {
+	// All value-type copies of fields we read post-lock.
+	// No *MountEntry, no *Namespace — nothing that could mutate under us.
+	Path             string
+	MountType        string
+	Accessor         string
+	IsLocal          bool
+	RunningVersion   string
+	RunningSha256    string
+	BackendAwareUUID string
+	NamespaceID      string
+	NamespacePath    string
+
+	// Precomputed derived fields so we don't need to recompute post-lock
+	PluginName string   // from getAdjustedPluginType
+	IsExternal bool     // from IsExternalPlugin
+	KVMount    *kvMount // already a defensive copy
+}
+
+func (s mountSnapshot) attribution(c *Core, count int) logical.MountAttribution {
+	return logical.MountAttribution{
+		Count:               count,
+		MountAccessor:       s.Accessor,
+		MountPath:           s.Path,
+		MountType:           s.MountType,
+		NamespaceID:         s.NamespaceID,
+		NamespacePath:       s.NamespacePath,
+		BackendAwareUUID:    s.BackendAwareUUID,
+		MountRunningVersion: s.RunningVersion,
+		ParentNamespaceID:   getParentNamespaceID(c, s.NamespacePath),
+		IsExternal:          s.IsExternal,
+	}
+}
+
 // CountMetricsSecretMounts performs a single iteration through mount entries
 // and collects all required metrics for both replicated and local mounts.
 func (c *Core) CountMetricsSecretMounts(officialOnly bool, collectAttribution bool) (*MountMetrics, error) {
 	if c.Sealed() {
 		return nil, fmt.Errorf("core is sealed, cannot access mount table")
 	}
-
-	c.mountsLock.RLock()
-	defer c.mountsLock.RUnlock()
 
 	metrics := &MountMetrics{
 		ReplicatedRoleCounts:                 &RoleCounts{},
@@ -81,15 +112,38 @@ func (c *Core) CountMetricsSecretMounts(officialOnly bool, collectAttribution bo
 		LocalManagedKeyAttribution:           make(map[string]MountAttributionMap),
 	}
 
+	c.mountsLock.RLock()
 	if c.mounts == nil {
+		c.mountsLock.RUnlock()
 		return metrics, nil
 	}
 
 	ctx := namespace.RootContext(c.activeContext)
 
-	// Iterate through all mount entries
+	// Copy the necessary data about the mount entries so we can release the lock
+	snapshots := make([]mountSnapshot, 0, len(c.mounts.Entries))
 	for _, entry := range c.mounts.Entries {
-		if officialOnly && !c.isOfficialPlugin(ctx, entry) {
+		snap := mountSnapshot{
+			Path:             entry.Path,
+			MountType:        entry.Type,
+			Accessor:         entry.Accessor,
+			IsLocal:          entry.Local,
+			RunningVersion:   entry.RunningVersion,
+			RunningSha256:    entry.RunningSha256,
+			BackendAwareUUID: entry.BackendAwareUUID,
+			NamespaceID:      entry.namespace.ID,
+			NamespacePath:    entry.namespace.Path,
+			PluginName:       getAdjustedPluginType(entry),
+			IsExternal:       entry.IsExternalPlugin(),
+			KVMount:          getKVMountMetadata(entry),
+		}
+		snapshots = append(snapshots, snap)
+	}
+	c.mountsLock.RUnlock()
+
+	// Iterate through all mount entries
+	for _, snapshot := range snapshots {
+		if officialOnly && !c.isOfficialPlugin(ctx, snapshot.PluginName, snapshot.RunningVersion) {
 			continue
 		}
 
@@ -102,7 +156,7 @@ func (c *Core) CountMetricsSecretMounts(officialOnly bool, collectAttribution bo
 		var targetKvAttribution MountAttributionMap
 		targetKvLocal := false
 
-		if entry.Local {
+		if snapshot.IsLocal {
 			targetRoleCounts = metrics.LocalRoleCounts
 			targetManagedKeys = metrics.LocalManagedKeys
 			targetSecretEngineResourceCounts = metrics.LocalSecretEngineResourceCounts
@@ -120,35 +174,27 @@ func (c *Core) CountMetricsSecretMounts(officialOnly bool, collectAttribution bo
 		}
 
 		// Collect metrics counts and attributions based on plugin type
-		c.collectMetricsForSecretMount(ctx, entry, targetRoleCounts, targetManagedKeys, targetSecretEngineResourceCounts,
+		c.collectMetricsForSecretMount(ctx, snapshot, targetRoleCounts, targetManagedKeys, targetSecretEngineResourceCounts,
 			targetRoleAttribution, targetManagedKeyAttribution, collectAttribution)
 
-		// If this is a KV mount, gather its secret count and mount attribution
-		if kvMount := getKVMountMetadata(entry); kvMount != nil {
-			c.walkKvMountSecrets(ctx, kvMount)
-			if targetKvLocal {
-				metrics.LocalKvCounts += kvMount.NumSecrets
-			} else {
-				metrics.ReplicatedKvCounts += kvMount.NumSecrets
-			}
+		// If this is not a  KV mount, no more work to do
+		if snapshot.KVMount == nil {
+			continue
+		}
 
-			// Collect KV attribution if requested and mount has secrets
-			if collectAttribution && kvMount.NumSecrets > 0 {
-				attribution := logical.MountAttribution{
-					Count:               kvMount.NumSecrets,
-					MountAccessor:       kvMount.MountAccessor,
-					MountPath:           kvMount.MountPoint,
-					MountType:           entry.Type,
-					NamespaceID:         kvMount.Namespace.ID,
-					NamespacePath:       kvMount.Namespace.Path,
-					BackendAwareUUID:    entry.BackendAwareUUID,
-					MountRunningVersion: entry.RunningVersion,
-					ParentNamespaceID:   getParentNamespaceID(c, kvMount.Namespace.Path),
-					IsExternal:          entry.IsExternalPlugin(),
-				}
-				// Use mount accessor as the map key
-				targetKvAttribution[kvMount.MountAccessor] = attribution
-			}
+		// For a KV Mount, gather its secret count and mount attribution
+		c.walkKvMountSecrets(ctx, snapshot.KVMount)
+		if targetKvLocal {
+			metrics.LocalKvCounts += snapshot.KVMount.NumSecrets
+		} else {
+			metrics.ReplicatedKvCounts += snapshot.KVMount.NumSecrets
+		}
+
+		// Collect KV attribution if requested and mount has secrets
+		if collectAttribution && snapshot.KVMount.NumSecrets > 0 {
+			attribution := snapshot.attribution(c, snapshot.KVMount.NumSecrets)
+			// Use mount accessor as the map key
+			targetKvAttribution[snapshot.KVMount.MountAccessor] = attribution
 		}
 	}
 
@@ -157,13 +203,13 @@ func (c *Core) CountMetricsSecretMounts(officialOnly bool, collectAttribution bo
 
 // collectMetricsForSecretMount collects role counts, managed key counts, and secret engine resource counts
 // for a specific mount entry based on its plugin type. It updates the provided target metrics in place.
-func (c *Core) collectMetricsForSecretMount(ctx context.Context, entry *MountEntry, targetRoleCounts *RoleCounts, targetManagedKeys *ManagedKeyCounts, targetSecretEngineResourceCounts *SecretEngineResourceCounts, targetRoleAttribution, targetManagedKeyAttribution map[string]MountAttributionMap, collectAttribution bool) {
+func (c *Core) collectMetricsForSecretMount(ctx context.Context, snapshot mountSnapshot, targetRoleCounts *RoleCounts, targetManagedKeys *ManagedKeyCounts, targetSecretEngineResourceCounts *SecretEngineResourceCounts, targetRoleAttribution, targetManagedKeyAttribution map[string]MountAttributionMap, collectAttribution bool) {
 	// apiListWithKeyInfo lists keys for a mount's apiPath and also returns the key_info
 	// map, used when the caller needs per-key metadata (e.g. SSH key_type for CA vs OTP).
-	apiListWithKeyInfo := func(entry *MountEntry, apiPath string) ([]string, map[string]interface{}) {
+	apiListWithKeyInfo := func(entry mountSnapshot, apiPath string) ([]string, map[string]interface{}) {
 		listRequest := &logical.Request{
 			Operation: logical.ListOperation,
-			Path:      entry.namespace.Path + entry.Path + apiPath,
+			Path:      entry.NamespacePath + entry.Path + apiPath,
 		}
 
 		resp, err := c.router.Route(ctx, listRequest)
@@ -204,17 +250,17 @@ func (c *Core) collectMetricsForSecretMount(ctx context.Context, entry *MountEnt
 	}
 
 	// apiList returns just the listed keys, discarding key_info.
-	apiList := func(entry *MountEntry, apiPath string) []string {
+	apiList := func(entry mountSnapshot, apiPath string) []string {
 		keys, _ := apiListWithKeyInfo(entry, apiPath)
 		return keys
 	}
 
 	// apiReadCount calls the given GET endpoint on a mount and returns the integer value
 	// of the "count" key in the response, or 0 on any failure.
-	apiReadCount := func(entry *MountEntry, apiPath string) int {
+	apiReadCount := func(entry mountSnapshot, apiPath string) int {
 		readRequest := &logical.Request{
 			Operation: logical.ReadOperation,
-			Path:      entry.namespace.Path + entry.Path + apiPath,
+			Path:      entry.NamespacePath + entry.Path + apiPath,
 		}
 		resp, err := c.router.Route(ctx, readRequest)
 		if err != nil || resp == nil || resp.Data == nil {
@@ -243,175 +289,163 @@ func (c *Core) collectMetricsForSecretMount(ctx context.Context, entry *MountEnt
 	// Helper to add role attribution by type
 	addRoleAttribution := func(roleType string, count int) {
 		if collectAttribution && count > 0 {
-			attribution := logical.MountAttribution{
-				Count:               count,
-				MountAccessor:       entry.Accessor,
-				MountPath:           entry.Path,
-				MountType:           entry.Type,
-				NamespaceID:         entry.NamespaceID,
-				NamespacePath:       entry.namespace.Path,
-				BackendAwareUUID:    entry.BackendAwareUUID,
-				MountRunningVersion: entry.RunningVersion,
-				ParentNamespaceID:   getParentNamespaceID(c, entry.namespace.Path),
-				IsExternal:          entry.IsExternalPlugin(),
-			}
+			attribution := snapshot.attribution(c, count)
 			// Initialize the inner map if it doesn't exist
 			if targetRoleAttribution[roleType] == nil {
 				targetRoleAttribution[roleType] = make(MountAttributionMap)
 			}
 			// Use mount accessor as the key
-			targetRoleAttribution[roleType][entry.Accessor] = attribution
+			targetRoleAttribution[roleType][snapshot.Accessor] = attribution
 		}
 	}
 
-	pluginName := getAdjustedPluginType(entry)
-	if pluginName == "" {
+	if snapshot.PluginName == "" {
 		return
 	}
 
-	switch pluginName {
+	switch snapshot.PluginName {
 	case pluginconsts.SecretEngineAWS:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.AWSDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.AWSDynamicRoles, len(dynamicRoles))
-		staticRoles := apiList(entry, "static-roles")
+		staticRoles := apiList(snapshot, "static-roles")
 		targetRoleCounts.AWSStaticRoles += len(staticRoles)
 		addRoleAttribution(billing.AWSStaticRoles, len(staticRoles))
 
 	case pluginconsts.SecretEngineAzure:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.AzureDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.AzureDynamicRoles, len(dynamicRoles))
-		staticRoles := apiList(entry, "static-roles")
+		staticRoles := apiList(snapshot, "static-roles")
 		targetRoleCounts.AzureStaticRoles += len(staticRoles)
 		addRoleAttribution(billing.AzureStaticRoles, len(staticRoles))
 
 	case pluginconsts.SecretEngineDatabase:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.DatabaseDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.DatabaseDynamicRoles, len(dynamicRoles))
-		staticRoles := apiList(entry, "static-roles")
+		staticRoles := apiList(snapshot, "static-roles")
 		targetRoleCounts.DatabaseStaticRoles += len(staticRoles)
 		addRoleAttribution(billing.DatabaseStaticRoles, len(staticRoles))
 
 	case pluginconsts.SecretEngineGCP:
-		rolesets := apiList(entry, "rolesets")
+		rolesets := apiList(snapshot, "rolesets")
 		targetRoleCounts.GCPRolesets += len(rolesets)
 		addRoleAttribution(billing.GCPRolesets, len(rolesets))
-		staticAccounts := apiList(entry, "static-accounts")
+		staticAccounts := apiList(snapshot, "static-accounts")
 		targetRoleCounts.GCPStaticAccounts += len(staticAccounts)
 		addRoleAttribution(billing.GCPStaticAccounts, len(staticAccounts))
-		impersonatedAccounts := apiList(entry, "impersonated-accounts")
+		impersonatedAccounts := apiList(snapshot, "impersonated-accounts")
 		targetRoleCounts.GCPImpersonatedAccounts += len(impersonatedAccounts)
 		addRoleAttribution(billing.GCPImpersonatedAccounts, len(impersonatedAccounts))
 
 	case pluginconsts.SecretEngineLDAP:
-		dynamicRoles := apiReadCount(entry, "role-count")
+		dynamicRoles := apiReadCount(snapshot, "role-count")
 		targetRoleCounts.LDAPDynamicRoles += dynamicRoles
 		addRoleAttribution(billing.LDAPDynamicRoles, dynamicRoles)
-		staticRoles := apiReadCount(entry, "static-role-count")
+		staticRoles := apiReadCount(snapshot, "static-role-count")
 		targetRoleCounts.LDAPStaticRoles += staticRoles
 		addRoleAttribution(billing.LDAPStaticRoles, staticRoles)
-		librarySets := apiReadCount(entry, "library-count")
+		librarySets := apiReadCount(snapshot, "library-count")
 		targetRoleCounts.LDAPLibrarySets += librarySets
 		addRoleAttribution(billing.LDAPLibrarySets, librarySets)
 
 	case pluginconsts.SecretEngineOpenLDAP:
-		dynamicRoles := apiReadCount(entry, "role-count")
+		dynamicRoles := apiReadCount(snapshot, "role-count")
 		targetRoleCounts.OpenLDAPDynamicRoles += dynamicRoles
 		addRoleAttribution(billing.OpenLDAPDynamicRoles, dynamicRoles)
-		staticRoles := apiReadCount(entry, "static-role-count")
+		staticRoles := apiReadCount(snapshot, "static-role-count")
 		targetRoleCounts.OpenLDAPStaticRoles += staticRoles
 		addRoleAttribution(billing.OpenLDAPStaticRoles, staticRoles)
-		librarySets := apiReadCount(entry, "library-count")
+		librarySets := apiReadCount(snapshot, "library-count")
 		targetRoleCounts.OpenLDAPLibrarySets += librarySets
 		addRoleAttribution(billing.OpenLDAPLibrarySets, librarySets)
 
 	case pluginconsts.SecretEngineAlicloud:
-		dynamicRoles := apiList(entry, "role")
+		dynamicRoles := apiList(snapshot, "role")
 		targetRoleCounts.AlicloudDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.AlicloudDynamicRoles, len(dynamicRoles))
 
 	case pluginconsts.SecretEngineRabbitMQ:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.RabbitMQDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.RabbitMQDynamicRoles, len(dynamicRoles))
 
 	case pluginconsts.SecretEngineConsul:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.ConsulDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.ConsulDynamicRoles, len(dynamicRoles))
 
 	case pluginconsts.SecretEngineNomad:
-		dynamicRoles := apiList(entry, "role")
+		dynamicRoles := apiList(snapshot, "role")
 		targetRoleCounts.NomadDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.NomadDynamicRoles, len(dynamicRoles))
 
 	case pluginconsts.SecretEngineKubernetes:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.KubernetesDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.KubernetesDynamicRoles, len(dynamicRoles))
 
 	case pluginconsts.SecretEngineMongoDBAtlas:
-		dynamicRoles := apiList(entry, "roles")
+		dynamicRoles := apiList(snapshot, "roles")
 		targetRoleCounts.MongoDBAtlasDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.MongoDBAtlasDynamicRoles, len(dynamicRoles))
 
 	case pluginconsts.SecretEngineTerraform:
-		dynamicRoles := apiList(entry, "role")
+		dynamicRoles := apiList(snapshot, "role")
 		targetRoleCounts.TerraformCloudDynamicRoles += len(dynamicRoles)
 		addRoleAttribution(billing.TerraformCloudDynamicRoles, len(dynamicRoles))
 
 	// Transit secret engine not billed by resource counts so skip attribution collection here
 	case pluginconsts.SecretEngineTransit:
-		transitKeys := apiList(entry, "keys")
+		transitKeys := apiList(snapshot, "keys")
 		targetManagedKeys.TransitKeys += len(transitKeys)
 
 	case pluginconsts.SecretEngineTOTP:
-		keyCountPerEntry := apiList(entry, "keys")
+		keyCountPerEntry := apiList(snapshot, "keys")
 		targetManagedKeys.TotpKeys += len(keyCountPerEntry)
 		if collectAttribution && len(keyCountPerEntry) > 0 {
 			attribution := logical.MountAttribution{
 				Count:               len(keyCountPerEntry),
-				MountAccessor:       entry.Accessor,
-				MountPath:           entry.Path,
-				MountType:           entry.Type,
-				NamespaceID:         entry.NamespaceID,
-				NamespacePath:       entry.namespace.Path,
-				BackendAwareUUID:    entry.BackendAwareUUID,
-				MountRunningVersion: entry.RunningVersion,
-				ParentNamespaceID:   getParentNamespaceID(c, entry.namespace.Path),
+				MountAccessor:       snapshot.Accessor,
+				MountPath:           snapshot.Path,
+				MountType:           snapshot.MountType,
+				NamespaceID:         snapshot.NamespaceID,
+				NamespacePath:       snapshot.NamespacePath,
+				BackendAwareUUID:    snapshot.BackendAwareUUID,
+				MountRunningVersion: snapshot.RunningVersion,
+				ParentNamespaceID:   getParentNamespaceID(c, snapshot.NamespacePath),
 			}
 			// Initialize the inner map if it doesn't exist
 			if targetManagedKeyAttribution[billing.TotpKeys] == nil {
 				targetManagedKeyAttribution[billing.TotpKeys] = make(MountAttributionMap)
 			}
 			// Use mount accessor as the key
-			targetManagedKeyAttribution[billing.TotpKeys][entry.Accessor] = attribution
+			targetManagedKeyAttribution[billing.TotpKeys][snapshot.Accessor] = attribution
 		}
 
 	// Transform secret engine not billed by resource counts so skip attribution collection here
 	case pluginconsts.SecretEngineTransform:
-		transformRoles := apiList(entry, "role")
+		transformRoles := apiList(snapshot, "role")
 		targetRoleCounts.TransformRoles += len(transformRoles)
 
 		// Collect Transform secret engine resource counts
-		transformations := apiList(entry, "transformation")
+		transformations := apiList(snapshot, "transformation")
 		targetSecretEngineResourceCounts.TransformTransformations += len(transformations)
 
-		templates := apiList(entry, "template")
+		templates := apiList(snapshot, "template")
 		targetSecretEngineResourceCounts.TransformTemplates += len(templates)
 
-		alphabets := apiList(entry, "alphabet")
+		alphabets := apiList(snapshot, "alphabet")
 		targetSecretEngineResourceCounts.TransformAlphabets += len(alphabets)
 
-		stores := apiList(entry, "stores")
+		stores := apiList(snapshot, "stores")
 		targetSecretEngineResourceCounts.TransformStores += len(stores)
 
 	// KMIP secret engine not billed by resource counts so skip attribution collection here
 	case pluginconsts.SecretEngineKMIP:
 		// Collect KMIP secret engine resource counts
-		scopes := apiList(entry, "scope")
+		scopes := apiList(snapshot, "scope")
 		targetSecretEngineResourceCounts.KmipScopes += len(scopes)
 
 		// Count roles across all scopes
@@ -420,49 +454,49 @@ func (c *Core) collectMetricsForSecretMount(ctx context.Context, entry *MountEnt
 				continue
 			}
 			scopeName := strings.TrimSuffix(scope, "/")
-			roles := apiList(entry, "scope/"+scopeName+"/role")
+			roles := apiList(snapshot, "scope/"+scopeName+"/role")
 			targetSecretEngineResourceCounts.KmipScopeRoles += len(roles)
 		}
 
 		// Count CAs
-		cas := apiList(entry, "ca")
+		cas := apiList(snapshot, "ca")
 		targetSecretEngineResourceCounts.KmipCas += len(cas)
 
 	case pluginconsts.SecretEngineKeymgmt:
-		keyCountPerEntry := apiList(entry, "key")
+		keyCountPerEntry := apiList(snapshot, "key")
 		targetManagedKeys.KmseKeys += len(keyCountPerEntry)
 		if collectAttribution && len(keyCountPerEntry) > 0 {
 			attribution := logical.MountAttribution{
 				Count:               len(keyCountPerEntry),
-				MountAccessor:       entry.Accessor,
-				MountPath:           entry.Path,
-				MountType:           entry.Type,
-				NamespaceID:         entry.NamespaceID,
-				NamespacePath:       entry.namespace.Path,
-				BackendAwareUUID:    entry.BackendAwareUUID,
-				MountRunningVersion: entry.RunningVersion,
-				ParentNamespaceID:   getParentNamespaceID(c, entry.namespace.Path),
-				IsExternal:          entry.IsExternalPlugin(),
+				MountAccessor:       snapshot.Accessor,
+				MountPath:           snapshot.Path,
+				MountType:           snapshot.MountType,
+				NamespaceID:         snapshot.NamespaceID,
+				NamespacePath:       snapshot.NamespacePath,
+				BackendAwareUUID:    snapshot.BackendAwareUUID,
+				MountRunningVersion: snapshot.RunningVersion,
+				ParentNamespaceID:   getParentNamespaceID(c, snapshot.NamespacePath),
+				IsExternal:          snapshot.IsExternal,
 			}
 			// Initialize the inner map if it doesn't exist
 			if targetManagedKeyAttribution[billing.KmseKeys] == nil {
 				targetManagedKeyAttribution[billing.KmseKeys] = make(MountAttributionMap)
 			}
 			// Use mount accessor as the key
-			targetManagedKeyAttribution[billing.KmseKeys][entry.Accessor] = attribution
+			targetManagedKeyAttribution[billing.KmseKeys][snapshot.Accessor] = attribution
 		}
 
 	case pluginconsts.SecretEngineOS:
 		// OS plugin stores all accounts within each host entry
 		// List all hosts, then list accounts for each host
-		hosts := apiList(entry, "hosts/")
+		hosts := apiList(snapshot, "hosts/")
 		accountCount := 0
 		for _, host := range hosts {
 			if host == "" {
 				continue
 			}
 			hostName := strings.TrimSuffix(host, "/")
-			accounts := apiList(entry, "hosts/"+hostName+"/accounts/")
+			accounts := apiList(snapshot, "hosts/"+hostName+"/accounts/")
 			accountCount += len(accounts)
 		}
 		targetRoleCounts.OSLocalAccountRoles += accountCount
@@ -470,12 +504,12 @@ func (c *Core) collectMetricsForSecretMount(ctx context.Context, entry *MountEnt
 
 	// SPIFFE secret engine not billed by resource counts so skip attribution collection here
 	case pluginconsts.SecretEngineSpiffe:
-		spiffeRoles := apiList(entry, "role")
+		spiffeRoles := apiList(snapshot, "role")
 		targetRoleCounts.SpiffeRoles += len(spiffeRoles)
 
 	// SSH secret engine not billed by resource counts so skip attribution collection here
 	case pluginconsts.SecretEngineSsh:
-		sshRoles, sshRoleInfo := apiListWithKeyInfo(entry, "roles")
+		sshRoles, sshRoleInfo := apiListWithKeyInfo(snapshot, "roles")
 		for _, role := range sshRoles {
 			info, ok := sshRoleInfo[role].(map[string]interface{})
 			if !ok {
@@ -518,14 +552,7 @@ func getKVMountMetadata(entry *MountEntry) *kvMount {
 }
 
 // isOfficialPlugin is a helper to determine if a mount entry is an official or builtin plugin
-func (c *Core) isOfficialPlugin(ctx context.Context, entry *MountEntry) bool {
-	pluginName := getAdjustedPluginType(entry)
-	if pluginName == "" {
-		return false
-	}
-
-	pluginVersion := entry.RunningVersion
-
+func (c *Core) isOfficialPlugin(ctx context.Context, pluginName, pluginVersion string) bool {
 	runner, err := c.pluginCatalog.Get(ctx, pluginName, consts.PluginTypeSecrets, pluginVersion)
 	if err != nil {
 		return false
