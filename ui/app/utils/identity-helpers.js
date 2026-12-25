@@ -129,8 +129,9 @@ export async function attachAliasCapabilities({ aliases, identityType, capabilit
   // Avoid an API call guaranteed to fail: the capabilities-self endpoint requires at least one path.
   if (!aliasList.length) return aliases;
 
+  const aliasIdentityType = identityType.endsWith('-alias') ? identityType : `${identityType}-alias`;
   const capabilityPaths = aliasList.map((alias) =>
-    capabilities.pathFor('identityCapabilities', { identityType, id: alias.id })
+    capabilities.pathFor('identityCapabilities', { identityType: aliasIdentityType, id: alias.id })
   );
   const capabilitiesMap = await capabilities.fetch(capabilityPaths);
 
