@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	cloud.google.com/go/cloudsqlconn v1.21.0
 	github.com/armon/go-radix v1.0.0
-	github.com/cenkalti/backoff/v7 v7.1.2
+	github.com/cenkalti/backoff/v7 v7.1.3
 	github.com/containerd/errdefs v1.0.0
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fatih/structs v1.1.0
