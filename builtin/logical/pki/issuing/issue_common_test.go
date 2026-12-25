@@ -4,8 +4,12 @@
 package issuing
 
 import (
+	"crypto/x509"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/vault/sdk/helper/certutil"
+	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/require"
 )
 
@@ -325,6 +329,129 @@ func Test_wildHostnameRegex(t *testing.T) {
 			require.Equal(t, tt.want, got, "wildHostnameRegex.MatchString(%q) = %v, want %v", tt.hostname, got, tt.want)
 		})
 	}
+}
+
+type stubCertNotAfterInput struct {
+	ttl         int
+	notAfter    string
+	hasNotAfter bool
+}
+
+func (s stubCertNotAfterInput) GetTTL() int {
+	return s.ttl
+}
+
+func (s stubCertNotAfterInput) GetOptionalNotAfter() (interface{}, bool) {
+	if !s.hasNotAfter {
+		return nil, false
+	}
+	return s.notAfter, true
+}
+
+func testCABundle(notAfter time.Time, behavior certutil.NotAfterBehavior) *certutil.CAInfoBundle {
+	return &certutil.CAInfoBundle{
+		ParsedCertBundle: certutil.ParsedCertBundle{
+			Certificate: &x509.Certificate{
+				NotBefore: time.Now().Add(-24 * time.Hour),
+				NotAfter:  notAfter,
+			},
+		},
+		LeafNotAfterBehavior: behavior,
+	}
+}
+
+func TestApplyIssuerLeafNotAfterBehavior_TruncateExpiredCA(t *testing.T) {
+	t.Parallel()
+
+	requestedNotAfter := time.Now().Add(time.Hour)
+
+	t.Run("recently expired CA", func(t *testing.T) {
+		caNotAfter := time.Now().Add(-5 * time.Second)
+		caSign := testCABundle(caNotAfter, certutil.TruncateNotAfterBehavior)
+
+		got, err := ApplyIssuerLeafNotAfterBehavior(caSign, requestedNotAfter)
+		require.Error(t, err, "truncate against a recently expired CA must not return an expired notAfter")
+		require.True(t, got.IsZero())
+		require.ErrorContains(t, err, "CA certificate expired")
+	})
+
+	t.Run("long expired CA", func(t *testing.T) {
+		caNotAfter := time.Now().Add(-2 * time.Hour)
+		caSign := testCABundle(caNotAfter, certutil.TruncateNotAfterBehavior)
+
+		got, err := ApplyIssuerLeafNotAfterBehavior(caSign, requestedNotAfter)
+		require.Error(t, err, "truncate against a long-expired CA must not return an expired notAfter")
+		require.True(t, got.IsZero())
+		require.ErrorContains(t, err, "CA certificate expired")
+	})
+
+	t.Run("valid CA still truncates", func(t *testing.T) {
+		caNotAfter := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
+		caSign := testCABundle(caNotAfter, certutil.TruncateNotAfterBehavior)
+
+		got, err := ApplyIssuerLeafNotAfterBehavior(caSign, requestedNotAfter)
+		require.NoError(t, err)
+		require.True(t, got.Equal(caNotAfter), "expected truncated notAfter %v, got %v", caNotAfter, got)
+	})
+
+	t.Run("permit leaves requested notAfter unchanged", func(t *testing.T) {
+		caNotAfter := time.Now().Add(-5 * time.Second)
+		caSign := testCABundle(caNotAfter, certutil.PermitNotAfterBehavior)
+
+		got, err := ApplyIssuerLeafNotAfterBehavior(caSign, requestedNotAfter)
+		require.NoError(t, err)
+		require.True(t, got.Equal(requestedNotAfter), "permit must keep the requested notAfter")
+	})
+}
+
+func TestGetCertificateNotAfter_TruncateExpiredCA(t *testing.T) {
+	t.Parallel()
+
+	sysView := logical.StaticSystemView{
+		DefaultLeaseTTLVal: time.Hour,
+		MaxLeaseTTLVal:     24 * time.Hour,
+	}
+	role := &RoleEntry{
+		TTL:               time.Hour,
+		MaxTTL:            24 * time.Hour,
+		NotBeforeDuration: 30 * time.Second,
+	}
+	input := stubCertNotAfterInput{ttl: 3600}
+
+	t.Run("recently expired CA within NotBeforeDuration", func(t *testing.T) {
+		caSign := testCABundle(time.Now().Add(-5*time.Second), certutil.TruncateNotAfterBehavior)
+
+		got, _, err := GetCertificateNotAfter(sysView, role, input, caSign)
+		require.Error(t, err, "issuance must fail when truncate would copy an expired CA notAfter still after notBefore")
+		require.True(t, got.IsZero())
+		require.ErrorContains(t, err, "CA certificate expired")
+	})
+
+	t.Run("long expired CA", func(t *testing.T) {
+		caSign := testCABundle(time.Now().Add(-2*time.Hour), certutil.TruncateNotAfterBehavior)
+
+		got, _, err := GetCertificateNotAfter(sysView, role, input, caSign)
+		require.Error(t, err, "issuance must fail when the signing CA is long expired")
+		require.True(t, got.IsZero())
+		require.ErrorContains(t, err, "CA certificate expired")
+	})
+
+	t.Run("valid CA still truncates", func(t *testing.T) {
+		caNotAfter := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
+		caSign := testCABundle(caNotAfter, certutil.TruncateNotAfterBehavior)
+
+		got, _, err := GetCertificateNotAfter(sysView, role, input, caSign)
+		require.NoError(t, err)
+		require.True(t, got.Equal(caNotAfter), "expected truncated notAfter %v, got %v", caNotAfter, got)
+	})
+
+	t.Run("permit behavior unchanged with expired CA", func(t *testing.T) {
+		caSign := testCABundle(time.Now().Add(-5*time.Second), certutil.PermitNotAfterBehavior)
+
+		got, _, err := GetCertificateNotAfter(sysView, role, input, caSign)
+		require.NoError(t, err)
+		require.True(t, got.After(time.Now()), "permit must still allow a future notAfter past CA expiry")
+	})
 }
 
 // Made with Bob

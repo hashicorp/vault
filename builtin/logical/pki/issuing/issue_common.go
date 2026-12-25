@@ -1133,6 +1133,19 @@ func ApplyIssuerLeafNotAfterBehavior(caSign *certutil.CAInfoBundle, notAfter tim
 				"cannot satisfy request, as TTL would result in notAfter of %s that is beyond the expiration of the CA certificate at %s", notAfter.UTC().Format(time.RFC3339Nano), caSign.Certificate.NotAfter.UTC().Format(time.RFC3339Nano))}
 		}
 	}
+
+	// Truncating to an already-expired CA NotAfter would otherwise issue an
+	// already-expired leaf certificate. GetCertificateNotAfter only rejects
+	// notAfter values before notBefore, which is backdated by NotBeforeDuration,
+	// so a CA that expired inside that window would still succeed without this
+	// check.
+	if caSign != nil && caSign.LeafNotAfterBehavior == certutil.TruncateNotAfterBehavior &&
+		!caSign.Certificate.NotAfter.After(time.Now()) {
+		return time.Time{}, errutil.UserError{Err: fmt.Sprintf(
+			"cannot satisfy request, as the CA certificate expired at %s",
+			caSign.Certificate.NotAfter.UTC().Format(time.RFC3339Nano))}
+	}
+
 	return notAfter, nil
 }
 

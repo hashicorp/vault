@@ -5522,6 +5522,75 @@ func TestIssuanceTTLs(t *testing.T) {
 	require.Error(t, err, "expected issuance to fail due to longer default ttl than cert ttl")
 }
 
+// TestIssuance_TruncateExpiredIssuer verifies that leaf_not_after_behavior=truncate
+// refuses to issue or sign certificates once the signing CA has expired, including
+// when the CA expired within the role's NotBeforeDuration window.
+func TestIssuance_TruncateExpiredIssuer(t *testing.T) {
+	t.Parallel()
+	b, s := CreateBackendWithStorage(t)
+
+	resp, err := CBWrite(b, s, "root/generate/internal", map[string]interface{}{
+		"common_name": "root example.com",
+		"issuer_name": "root",
+		"ttl":         "3s",
+		"key_type":    "ec",
+	})
+	requireSuccessNonNilResponse(t, resp, err, "expected root generation to succeed")
+	rootCert := parseCert(t, resp.Data["certificate"].(string))
+
+	_, err = CBWrite(b, s, "roles/local-testing", map[string]interface{}{
+		"allow_any_name":         true,
+		"enforce_hostnames":      false,
+		"key_type":               "ec",
+		"allowed_serial_numbers": "*",
+		"not_before_duration":    "30s",
+	})
+	require.NoError(t, err)
+
+	resp, err = CBPatch(b, s, "issuer/root", map[string]interface{}{
+		"leaf_not_after_behavior": "truncate",
+	})
+	requireSuccessNonNilResponse(t, resp, err, "failed setting truncate behavior")
+
+	_, err = CBWrite(b, s, "issue/local-testing", map[string]interface{}{
+		"common_name": "testing",
+		"ttl":         "1h",
+	})
+	require.NoError(t, err, "truncate against a still-valid CA should succeed")
+
+	// Wait until the CA has expired, but keep the expiry inside NotBeforeDuration
+	// so the old notAfter/notBefore comparison would still have allowed issuance.
+	time.Sleep(time.Until(rootCert.NotAfter) + (1500 * time.Millisecond))
+	require.True(t, time.Now().After(rootCert.NotAfter), "root CA should be expired")
+	require.True(t, time.Now().Before(rootCert.NotAfter.Add(30*time.Second)), "CA expiry should still be within NotBeforeDuration")
+
+	_, err = CBWrite(b, s, "issue/local-testing", map[string]interface{}{
+		"common_name": "testing",
+		"ttl":         "1h",
+	})
+	require.Error(t, err, "issue must fail once the truncate issuer CA has expired")
+	require.ErrorContains(t, err, "CA certificate expired")
+
+	_, csrPem := generateTestCsr(t, certutil.ECPrivateKey, 256)
+	_, err = CBWrite(b, s, "sign/local-testing", map[string]interface{}{
+		"csr": csrPem,
+		"ttl": "1h",
+	})
+	require.Error(t, err, "sign must fail once the truncate issuer CA has expired")
+	require.ErrorContains(t, err, "CA certificate expired")
+
+	resp, err = CBPatch(b, s, "issuer/root", map[string]interface{}{
+		"leaf_not_after_behavior": "permit",
+	})
+	requireSuccessNonNilResponse(t, resp, err, "failed setting permit behavior")
+
+	_, err = CBWrite(b, s, "issue/local-testing", map[string]interface{}{
+		"common_name": "testing",
+		"ttl":         "1h",
+	})
+	require.NoError(t, err, "permit must still allow issuance after CA expiry")
+}
+
 func TestSealWrappedStorageConfigured(t *testing.T) {
 	t.Parallel()
 	b, _ := CreateBackendWithStorage(t)
