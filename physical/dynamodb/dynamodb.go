@@ -22,7 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	cleanhttp "github.com/hashicorp/go-cleanhttp"
 	log "github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics/compat"
@@ -581,7 +581,7 @@ func (d *DynamoDBBackend) batchWriteRequests(ctx context.Context, requests []typ
 		}
 
 		boff := backoff.NewExponentialBackOff()
-		boff.MaxElapsedTime = 600 * time.Second
+		boffDeadline := time.Now().Add(600 * time.Second)
 
 		for len(batch) > 0 {
 			var output *dynamodb.BatchWriteItemOutput
@@ -596,7 +596,7 @@ func (d *DynamoDBBackend) batchWriteRequests(ctx context.Context, requests []typ
 				break
 			} else {
 				duration := boff.NextBackOff()
-				if duration != backoff.Stop {
+				if !time.Now().Add(duration).After(boffDeadline) {
 					batch = output.UnprocessedItems
 					time.Sleep(duration)
 				} else {
