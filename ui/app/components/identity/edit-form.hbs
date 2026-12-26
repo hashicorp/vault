@@ -27,7 +27,12 @@
         <A.Description>Metadata on merged entities is not preserved, you will need to recreate it on the entity you merge to.</A.Description>
       </Hds::Alert>
     {{/if}}
-    <FormFieldGroups @model={{@model.form}} @groupName="formFieldGroups" as |field|>
+    <FormFieldGroups
+      @model={{@model.form}}
+      @groupName="formFieldGroups"
+      @allowNameEdit={{or (eq @model.form.identityFormType "entity") (eq @model.form.identityFormType "group")}}
+      as |field|
+    >
       {{#if (eq field.name "policies")}}
         <SearchSelect
           @id="policies"

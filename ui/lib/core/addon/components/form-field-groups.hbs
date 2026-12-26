@@ -24,7 +24,7 @@
             </FormField>
           {{else}}
             {{! OTHERWISE WE'RE EDITING }}
-            {{#if (or (eq attr.name "name") (attr.options.editDisabled))}}
+            {{#if (or (and (eq attr.name "name") (not @allowNameEdit)) (attr.options.editDisabled))}}
               <ReadonlyFormField @attr={{attr}} @value={{get @model attr.name}} />
             {{else if (and @useEnableInput attr.options.sensitive)}}
               <EnableInput data-test-enable-field={{attr.name}} class="field" @attr={{attr}}>
@@ -74,7 +74,7 @@
                 </FormField>
               {{else}}
                 {{! OTHERWISE WE'RE EDITING }}
-                {{#if (or (eq attr.name "name") (eq attr.options.editDisabled true))}}
+                {{#if (or (and (eq attr.name "name") (not @allowNameEdit)) (eq attr.options.editDisabled true))}}
                   <ReadonlyFormField @attr={{attr}} @value={{get @model attr.name}} />
                 {{else}}
                   <FormField

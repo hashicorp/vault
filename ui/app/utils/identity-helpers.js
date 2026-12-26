@@ -153,13 +153,15 @@ export async function attachAliasCapabilities({ aliases, identityType, capabilit
  * @returns {Object} Request parameters for group API calls
  */
 export function buildGroupRequestParams(data) {
+  const isExternal = data.type === 'external';
+
   return {
     name: data.name,
     type: data.type,
     metadata: data.metadata,
     policies: data.policies,
-    member_group_ids: data.member_group_ids,
-    member_entity_ids: data.member_entity_ids,
+    member_group_ids: isExternal ? undefined : data.member_group_ids,
+    member_entity_ids: isExternal ? undefined : data.member_entity_ids,
   };
 }
 
