@@ -22,6 +22,11 @@ on:
         type: string # JSON encoded to support passing arrays
         description: A JSON encoded "runs-on" for non-resource-intensive workflows
         required: true
+      environment:
+        description: GitHub deployment environment providing secrets for artifact build jobs
+        type: string
+        required: false
+        default: ci
       vault-revision:
         type: string
         required: true
@@ -34,14 +39,20 @@ on:
       web-ui-cache-key:
         type: string
         required: true
+    secrets:
+      ELEVATED_GITHUB_TOKEN:
+        required: true
     outputs:
       testable-containers:
         value: '"[]"'
       testable-packages:
         value: '"[]"'
 
+permissions: {}
+
 jobs:
   shim:
-    runs-on: ubuntu-latest
+    permissions: {}
+    runs-on: custom-linux-large-vault
     steps:
       - run: exit 0

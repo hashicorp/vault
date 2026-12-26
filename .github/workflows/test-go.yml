@@ -96,6 +96,26 @@ on:
         required: false
         default: '{}'
         type: string
+      environment:
+        description: GitHub deployment environment providing secrets for Go test jobs.
+        required: false
+        default: ci
+        type: string
+    secrets:
+      ELEVATED_GITHUB_TOKEN:
+        required: true
+      VAULT_LICENSE:
+        required: false
+      VAULT_LICENSE_2:
+        required: false
+      VAULT_LICENSE_IBM:
+        required: false
+      VAULT_LICENSE_IBM_2:
+        required: false
+      INSTANA_AGENT_KEY:
+        required: false
+      INSTANA_ENDPOINT_URL:
+        required: false
     outputs:
       data-race-output:
         description: A textual output of any data race detector failures
@@ -104,6 +124,8 @@ on:
         description: Whether or not there were any data races detected
         value: ${{ jobs.status.outputs.data-race-result }}
 
+permissions: {}
+
 env: ${{ fromJSON(inputs.env-vars) }}
 
 jobs:
@@ -111,10 +133,12 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    runs-on: custom-linux-large-vault
     outputs:
       is-ent-branch: ${{ steps.global-metadata.outputs.is-ent-branch }}
       is-ent-repo: ${{ steps.global-metadata.outputs.is-ent-repo }}
@@ -129,27 +153,9 @@ jobs:
         id: global-metadata
       - id: local-metadata
         run: echo "go-test-dir=test-results/go-test" | tee -a "$GITHUB_OUTPUT"
-      - if: steps.global-metadata.outputs.is-ent-repo == 'true'
-        name: Authenticate to Vault
-        id: vault-auth
-        run: vault-auth
-      - if: steps.global-metadata.outputs.is-ent-repo == 'true'
-        name: Fetch Secrets
-        id: secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-            kv/data/github/${{ github.repository }}/license license_1 | VAULT_LICENSE_CI;
-            kv/data/github/${{ github.repository }}/license license_2 | VAULT_LICENSE_2;
-            kv/data/github/${{ github.repository }}/ibm-license license_1 | VAULT_LICENSE_IBM;
-            kv/data/github/${{ github.repository }}/ibm-license license_2 | VAULT_LICENSE_IBM_2;
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ steps.global-metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only # setup is responsible for managing the module cache
       - uses: ./.github/actions/install-tools # for gotestsum
         with:
@@ -157,7 +163,7 @@ jobs:
       # Every matrix variant needs the pipeline tool, including testonly, to group packages by module.
       - uses: ./.github/actions/set-up-pipeline
         with:
-          github-token: ${{ steps.global-metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - run: mkdir -p ${{ steps.local-metadata.outputs.go-test-dir }}
       - if: inputs.test-timing-cache-restore || inputs.test-timing-cache-save
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -270,10 +276,12 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    runs-on: custom-linux-large-vault
     strategy:
       fail-fast: false
       matrix:
@@ -291,27 +299,9 @@ jobs:
         with:
           ref: ${{ inputs.checkout-ref }}
       - uses: ./.github/actions/set-up-swtpm
-      - if: needs.test-matrix.outputs.is-ent-repo == 'true'
-        name: Authenticate to Vault
-        id: vault-auth
-        run: vault-auth
-      - if: needs.test-matrix.outputs.is-ent-repo == 'true'
-        name: Fetch Secrets
-        id: vault-secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-            kv/data/github/${{ github.repository }}/license license_1 | VAULT_LICENSE_CI;
-            kv/data/github/${{ github.repository }}/license license_2 | VAULT_LICENSE_2;
-            kv/data/github/${{ github.repository }}/ibm-license license_1 | VAULT_LICENSE_IBM;
-            kv/data/github/${{ github.repository }}/ibm-license license_2 | VAULT_LICENSE_IBM_2;
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ needs.test-matrix.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           cache: fetch-only
       - id: metadata
         name: Set up metadata
@@ -437,6 +427,10 @@ jobs:
           GOTESTSUM_JSONFILE: ${{ steps.metadata.outputs.gotestsum-jsonfile }}
           GOTESTSUM_JUNITFILE: ${{ steps.metadata.outputs.gotestsum-junitfile }}
           GOTESTSUM_TIMING_EVENTS: ${{ steps.metadata.outputs.gotestsum-timing-events }}
+          VAULT_LICENSE_CI: ${{ secrets.VAULT_LICENSE }}
+          VAULT_LICENSE_2: ${{ secrets.VAULT_LICENSE_2 }}
+          VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
+          VAULT_LICENSE_IBM_2: ${{ secrets.VAULT_LICENSE_IBM_2 }}
         run: |
           set -exo pipefail
 
@@ -449,14 +443,9 @@ jobs:
           # tests; it would be like setting VAULT_TOKEN.  However some non-Go
           # CI commands, like the UI tests, shouldn't have to worry about licensing.
           # So we provide the tests which want an externally supplied license with licenses
-          # via the VAULT_LICENSE_CI and VAULT_LICENSE_2 environment variables, and here we unset it.
+          # via the VAULT_LICENSE_CI, VAULT_LICENSE_2, VAULT_LICENSE_IBM, and
+          # VAULT_LICENSE_IBM_2 environment variables, and here we unset VAULT_LICENSE.
           unset VAULT_LICENSE
-
-          # Assign test licenses to relevant variables if they aren't already
-          if [[ ${{ github.repository }} == 'hashicorp/vault' ]]; then
-            export VAULT_LICENSE_CI=${{ secrets.ci_license }}
-            export VAULT_LICENSE_2=${{ secrets.ci_license_2 }}
-          fi
 
           # The docker/binary tests are more expensive, and we've had problems with timeouts when running at full
           # parallelism.  The default if -p isn't specified is to use NumCPUs, which seems fine for regular tests.
@@ -730,34 +719,14 @@ jobs:
               cat '${{ steps.metadata.outputs.failure-summary-file-name }}'
             } | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true' && needs.test-matrix.outputs.is-ent-repo == 'true'
-        id: failure-details-auth
-        name: Authenticate to Vault for failure reporting
-        timeout-minutes: 5
-        continue-on-error: true
-        # Test runs can outlive the Vault token acquired at job startup.
-        run: vault-auth
-      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true' && needs.test-matrix.outputs.is-ent-repo == 'true' && steps.failure-details-auth.outcome == 'success'
-        id: failure-details-secrets
-        name: Fetch failure reporting build token
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.failure-details-auth.outputs.addr }}
-          caCertificate: ${{ steps.failure-details-auth.outputs.ca_certificate }}
-          token: ${{ steps.failure-details-auth.outputs.token }}
-          exportEnv: false
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true' && (needs.test-matrix.outputs.is-ent-repo != 'true' || steps.failure-details-secrets.outcome == 'success')
+      - if: (success() || failure()) && steps.failure-summary.outputs.has-failures == 'true'
         id: failure-details-pipeline
         name: Set up failure reporting
         timeout-minutes: 10
         continue-on-error: true
         uses: ./.github/actions/set-up-pipeline
         with:
-          github-token: ${{ needs.test-matrix.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.failure-details-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - if: (success() || failure()) && steps.failure-summary.outcome == 'success' && steps.failure-details-pipeline.outcome == 'success'
         id: failure-details
         name: Failure details
@@ -810,11 +779,10 @@ jobs:
     needs:
       - test-matrix
       - test-go
-    runs-on: ${{ fromJSON(inputs.runs-on-small) }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: write
     outputs:

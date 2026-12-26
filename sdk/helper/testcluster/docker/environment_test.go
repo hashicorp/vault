@@ -4,8 +4,40 @@
 package docker
 
 import (
+	"context"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+// TestIsVaultServerStartedLine verifies that only Vault's post-listener startup
+// banner triggers TLS file refresh, ignoring early config parsing warnings.
+func TestIsVaultServerStartedLine(t *testing.T) {
+	t.Parallel()
+
+	require.False(t, isVaultServerStartedLine("WARNING: Request Limiter configuration is no longer supported; overriding server configuration to disable"))
+	require.False(t, isVaultServerStartedLine("==> Vault server configuration:"))
+	require.False(t, isVaultServerStartedLine(""))
+	require.True(t, isVaultServerStartedLine("==> Vault server started! Log data will stream in below:"))
+}
+
+// TestWaitForServerReady verifies that waitForServerReady returns immediately
+// when readyCh is closed and respects context cancellation when startup stalls.
+func TestWaitForServerReady(t *testing.T) {
+	t.Parallel()
+
+	node := &DockerClusterNode{}
+
+	readyCh := make(chan struct{})
+	close(readyCh)
+	require.NoError(t, node.waitForServerReady(context.Background(), "cid", readyCh))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := node.waitForServerReady(ctx, "cid", make(chan struct{}))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
 
 func TestSettingEnvsToContainer(t *testing.T) {
 	expectedEnv := "TEST_ENV=value1"

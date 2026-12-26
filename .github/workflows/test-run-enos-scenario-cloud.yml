@@ -8,9 +8,25 @@ on:
         type: string
       product-version:
         type: string
+      environment:
+        type: string
+        required: false
+        default: ci-infra
+    secrets:
+      ELEVATED_GITHUB_TOKEN:
+        required: true
+      HCP_CLIENT_ID:
+        required: true
+      HCP_CLIENT_SECRET:
+        required: true
+      VAULT_LICENSE:
+        required: true
+
+permissions: {}
 
 jobs:
   run:
-    runs-on: ubuntu-latest
+    permissions: {}
+    runs-on: custom-linux-large-vault
     steps:
       - run: exit 0

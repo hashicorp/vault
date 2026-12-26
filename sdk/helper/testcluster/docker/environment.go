@@ -44,7 +44,6 @@ import (
 	"github.com/moby/moby/api/types/container"
 	docker "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
-	uberAtomic "go.uber.org/atomic"
 	"golang.org/x/net/http2"
 )
 
@@ -884,12 +883,16 @@ func (n *DockerClusterNode) Start(ctx context.Context, opts *DockerClusterOption
 		caDir:     "/usr/local/share/ca-certificates/",
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	var seenLogs uberAtomic.Bool
+	readyCh := make(chan struct{})
+	var readyOnce sync.Once
+	markReady := func() {
+		readyOnce.Do(func() {
+			close(readyCh)
+		})
+	}
 	logConsumer := func(s string) {
-		if seenLogs.CompareAndSwap(false, true) {
-			wg.Done()
+		if isVaultServerStartedLine(s) {
+			markReady()
 		}
 		n.Logger.Trace(s)
 	}
@@ -899,9 +902,6 @@ func (n *DockerClusterNode) Start(ctx context.Context, opts *DockerClusterOption
 	lastTS := ""
 	logStdout := &LogConsumerWriter{logConsumer}
 	logStderr := &LogConsumerWriter{func(s string) {
-		if seenLogs.CompareAndSwap(false, true) {
-			wg.Done()
-		}
 		d := json.NewDecoder(strings.NewReader(s))
 		m := map[string]any{}
 		if err := d.Decode(&m); err != nil {
@@ -909,12 +909,24 @@ func (n *DockerClusterNode) Start(ctx context.Context, opts *DockerClusterOption
 			return
 		}
 
+		// Vault gates JSON stderr logs behind c.logGate until flushLog() runs
+		// after listener initialization completes (or on fatal startup exit),
+		// so a decoded JSON log line means startup has moved past initial TLS
+		// cert/key loading.
+		markReady()
 		lastTS = testcluster.JSONLogNoTimestampFromMap(n.Logger, lastTS, m)
 	}}
 
 	postStartFunc := func(containerID string, realIP string) error {
-		// If we signal Vault before it installs its sighup handler, it'll die.
-		wg.Wait()
+		// Wait until Vault finishes initial listener setup and installs its
+		// signal handler before overwriting /vault/config TLS files and sending
+		// SIGHUP. Early stdout warnings (such as deprecated config warnings)
+		// are emitted during config parsing before listeners open cert.pem and
+		// key.pem, so triggering poststart on the first stdout line races with
+		// initial TLS loading.
+		if err := n.waitForServerReady(ctx, containerID, readyCh); err != nil {
+			return err
+		}
 
 		if err := n.setupCert(realIP); err != nil {
 			return err
@@ -1047,6 +1059,51 @@ func (n *DockerClusterNode) Start(ctx context.Context, opts *DockerClusterOption
 		n.ExtraAddrs = svc.StartResult.Addrs[end:]
 	}
 	return nil
+}
+
+const vaultServerStartedBanner = "Vault server started!"
+
+// isVaultServerStartedLine reports whether a Vault stdout line indicates that
+// listener initialization and startup have completed so refreshing TLS files
+// and sending SIGHUP will not race with initial config/listener loading.
+func isVaultServerStartedLine(line string) bool {
+	return strings.Contains(line, vaultServerStartedBanner)
+}
+
+// waitForServerReady waits until readyCh is closed, ctx expires, or the
+// container exits before emitting startup logs.
+func (n *DockerClusterNode) waitForServerReady(ctx context.Context, containerID string, readyCh <-chan struct{}) error {
+	select {
+	case <-readyCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-readyCh:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if n.DockerAPI == nil {
+				continue
+			}
+			inspect, err := n.DockerAPI.ContainerInspect(ctx, containerID, docker.ContainerInspectOptions{})
+			if err != nil {
+				return fmt.Errorf("failed to inspect container %q while waiting for startup: %w", containerID, err)
+			}
+			if inspect.Container.State != nil && !inspect.Container.State.Running {
+				return fmt.Errorf("container %q exited before Vault server started (status=%s, exit_code=%d)",
+					containerID, inspect.Container.State.Status, inspect.Container.State.ExitCode)
+			}
+		}
+	}
 }
 
 func (n *DockerClusterNode) Pause(ctx context.Context) error {

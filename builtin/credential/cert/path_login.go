@@ -334,7 +334,7 @@ func (b *backend) verifyCredentials(ctx context.Context, req *logical.Request, d
 	}
 
 	// Load the trusted certificates and other details
-	roots, trusted, trustedNonCAs, verifyConf := b.getTrustedCerts(ctx, req.Storage, certName)
+	roots, trusted, trustedNonCAs := b.getTrustedCerts(ctx, req.Storage, certName)
 
 	// Get the list of full chains matching the connection and validates the
 	// certificate itself
@@ -356,7 +356,7 @@ func (b *backend) verifyCredentials(ctx context.Context, req *logical.Request, d
 			tCert := trustedNonCA.Certificates[0]
 			// Check for client cert being explicitly listed in the config (and matching other constraints)
 			if tCert.SerialNumber.Cmp(clientCert.SerialNumber) == 0 {
-				matches, err := b.matchesConstraints(ctx, clientCert, trustedNonCA.Certificates, trustedNonCA, verifyConf)
+				matches, err := b.matchesConstraints(ctx, clientCert, trustedNonCA.Certificates, trustedNonCA)
 
 				if matches {
 					if !tCert.Equal(clientCert) {
@@ -400,7 +400,7 @@ func (b *backend) verifyCredentials(ctx context.Context, req *logical.Request, d
 			for _, chain := range trustedChains { // For each root chain that we matched
 				for _, cCert := range chain { // For each cert in the matched chain
 					if tCert.Equal(cCert) { // ParsedCert intersects with matched chain
-						match, err := b.matchesConstraints(ctx, clientCert, chain, trust, verifyConf) // validate client cert + matched chain against the config
+						match, err := b.matchesConstraints(ctx, clientCert, chain, trust) // validate client cert + matched chain against the config
 
 						// See note above.
 						if err != nil && (retErr == nil || !errwrap.Contains(retErr, err.Error())) {
@@ -433,7 +433,7 @@ func (b *backend) verifyCredentials(ctx context.Context, req *logical.Request, d
 }
 
 func (b *backend) matchesConstraints(ctx context.Context, clientCert *x509.Certificate, trustedChain []*x509.Certificate,
-	config *ParsedCert, conf *ocsp.VerifyConfig,
+	config *ParsedCert,
 ) (bool, error) {
 	soFar := !b.checkForChainInCRLs(trustedChain) &&
 		b.matchesNames(clientCert, config) &&
@@ -445,13 +445,30 @@ func (b *backend) matchesConstraints(ctx context.Context, clientCert *x509.Certi
 		b.matchesOrganizations(clientCert, config) &&
 		b.matchesCertificateExtensions(clientCert, config)
 	if config.Entry.OcspEnabled {
-		ocspGood, err := b.checkForCertInOCSP(ctx, clientCert, trustedChain, config.OcspCaCertificates, conf)
+		ocspGood, err := b.checkForCertInOCSP(ctx, clientCert, trustedChain, config.OcspCaCertificates, ocspVerifyConfig(config))
 		if err != nil {
 			return false, err
 		}
 		soFar = soFar && ocspGood
 	}
 	return soFar, nil
+}
+
+func ocspVerifyConfig(config *ParsedCert) *ocsp.VerifyConfig {
+	entry := config.Entry
+	failMode := ocsp.FailOpenFalse
+	if entry.OcspFailOpen {
+		failMode = ocsp.FailOpenTrue
+	}
+	return &ocsp.VerifyConfig{
+		OcspEnabled:          entry.OcspEnabled,
+		ExtraCas:             slices.Clone(config.OcspCaCertificates),
+		OcspServersOverride:  entry.OcspServersOverride,
+		OcspFailureMode:      failMode,
+		QueryAllServers:      entry.OcspQueryAllServers,
+		OcspThisUpdateMaxAge: entry.OcspThisUpdateMaxAge,
+		OcspMaxRetries:       entry.OcspMaxRetries,
+	}
 }
 
 // matchesNames verifies that the certificate matches at least one configured
@@ -687,11 +704,11 @@ func (b *backend) certificateExtensionsMetadata(clientCert *x509.Certificate, co
 
 // getTrustedCerts is used to load all the trusted certificates from the backend, cached
 
-func (b *backend) getTrustedCerts(ctx context.Context, storage logical.Storage, certName string) (pool *x509.CertPool, trusted []*ParsedCert, trustedNonCAs []*ParsedCert, conf *ocsp.VerifyConfig) {
+func (b *backend) getTrustedCerts(ctx context.Context, storage logical.Storage, certName string) (pool *x509.CertPool, trusted []*ParsedCert, trustedNonCAs []*ParsedCert) {
 	if !b.trustedCacheDisabled.Load() {
 		trusted, complete := b.getTrustedCertsFromCache(certName)
 		if complete {
-			return trusted.pool, trusted.trusted, trusted.trustedNonCAs, trusted.ocspConf
+			return trusted.pool, trusted.trusted, trusted.trustedNonCAs
 		}
 	}
 	return b.loadTrustedCerts(ctx, storage, certName)
@@ -716,7 +733,7 @@ func (b *backend) getTrustedCertsFromCache(certName string) (*trusted, bool) {
 }
 
 // loadTrustedCerts is used to load all the trusted certificates from the backend
-func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage, certName string) (pool *x509.CertPool, trustedCerts []*ParsedCert, trustedNonCAs []*ParsedCert, conf *ocsp.VerifyConfig) {
+func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage, certName string) (pool *x509.CertPool, trustedCerts []*ParsedCert, trustedNonCAs []*ParsedCert) {
 	lock := locksutil.LockForKey(b.trustedCacheLocks, certName)
 	lock.Lock()
 	defer lock.Unlock()
@@ -726,7 +743,7 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 		var complete bool
 		cache, complete = b.getTrustedCertsFromCache(certName)
 		if complete {
-			return cache.pool, cache.trusted, cache.trustedNonCAs, cache.ocspConf
+			return cache.pool, cache.trusted, cache.trustedNonCAs
 		}
 	}
 
@@ -736,7 +753,6 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 			trusted:       make([]*ParsedCert, 0),
 			trustedNonCAs: make([]*ParsedCert, 0),
 			loaded:        make(map[string]struct{}),
-			ocspConf:      &ocsp.VerifyConfig{},
 		}
 	} else {
 		cache = cache.clone()
@@ -745,7 +761,6 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 	pool = cache.pool
 	trustedCerts = cache.trusted
 	trustedNonCAs = cache.trustedNonCAs
-	conf = cache.ocspConf
 
 	var names []string
 	if certName != "" {
@@ -792,23 +807,6 @@ func (b *backend) loadTrustedCerts(ctx context.Context, storage logical.Storage,
 				Certificates:       parsed,
 				OcspCaCertificates: ocsp_ca_certs,
 			})
-		}
-
-		if entry.OcspEnabled {
-			conf.OcspEnabled = true
-			conf.OcspServersOverride = append(conf.OcspServersOverride, entry.OcspServersOverride...)
-			if entry.OcspFailOpen {
-				conf.OcspFailureMode = ocsp.FailOpenTrue
-			} else {
-				conf.OcspFailureMode = ocsp.FailOpenFalse
-			}
-			conf.QueryAllServers = conf.QueryAllServers || entry.OcspQueryAllServers
-			conf.OcspThisUpdateMaxAge = entry.OcspThisUpdateMaxAge
-			conf.OcspMaxRetries = entry.OcspMaxRetries
-
-			if len(ocsp_ca_certs) > 0 {
-				conf.ExtraCas = ocsp_ca_certs
-			}
 		}
 	}
 
