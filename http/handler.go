@@ -310,6 +310,7 @@ func handlerWithSettings(props *vault.HandlerProperties, settings handlerSetting
 		operatorNamespace = namespace.Canonicalize(p)
 	}
 
+	var logicalHandler http.Handler
 	switch {
 	case props.RecoveryMode:
 		raw := vault.NewRawBackend(core)
@@ -365,7 +366,8 @@ func handlerWithSettings(props *vault.HandlerProperties, settings handlerSetting
 			mux.Handle(path, handleRequestForwarding(core, handleLogicalWithInjector(core, chrootNamespace)))
 		}
 		mux.Handle("/v1/"+operatorNamespace+"sys/", handleRequestForwarding(core, handleLogical(core, chrootNamespace)))
-		mux.Handle("/v1/", handleRequestForwarding(core, handleLogical(core, chrootNamespace)))
+		logicalHandler = handleRequestForwarding(core, handleLogical(core, chrootNamespace))
+		mux.Handle("/v1/", logicalHandler)
 		if core.UIEnabled() {
 			if uiBuiltIn {
 				mux.Handle("/ui/", http.StripPrefix("/ui/", gziphandler.GzipHandler(handleUIHeaders(core, handleUI(http.FileServer(&UIAssetWrapper{FileSystem: assetFS()}))))))
@@ -408,8 +410,23 @@ func handlerWithSettings(props *vault.HandlerProperties, settings handlerSetting
 		}
 	}
 
+	var baseHandler http.Handler = mux
+	if logicalHandler != nil {
+		sysPrefix := "/v1/" + operatorNamespace + "sys/"
+		baseHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Context().Value(ocspEncodedSlashBypassKey{}) == true &&
+				strings.HasPrefix(r.URL.Path, "/v1/") &&
+				!strings.HasPrefix(r.URL.Path, "/v1/sys/") &&
+				!strings.HasPrefix(r.URL.Path, sysPrefix) {
+				logicalHandler.ServeHTTP(w, r)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+
 	// Build up a chain of wrapping handlers.
-	wrappedHandler := wrapHelpHandler(mux, core)
+	wrappedHandler := wrapHelpHandler(baseHandler, core)
 	wrappedHandler = wrapCORSHandler(wrappedHandler, core)
 	wrappedHandler = withRoleRateLimitQuotaWrapping(wrappedHandler, core)
 	wrappedHandler = wrapJSONLimitsHandler(wrappedHandler, props)
@@ -526,6 +543,10 @@ func wrapGenericHandler(core *vault.Core, h http.Handler, props *vault.HandlerPr
 	// return an HTTP error here. This information is best effort.
 	hostname, _ := os.Hostname()
 
+	sysPrefix := "/v1/sys/"
+	if p := core.OperatorNamespacePath(); p != "" {
+		sysPrefix = "/v1/" + namespace.Canonicalize(p) + "sys/"
+	}
 	var hf func(w http.ResponseWriter, r *http.Request)
 	hf = func(w http.ResponseWriter, r *http.Request) {
 		// Generate CSP nonce once for this request
@@ -588,31 +609,13 @@ func wrapGenericHandler(core *vault.Core, h http.Handler, props *vault.HandlerPr
 		ns := r.Header.Get(consts.NamespaceHeaderName)
 
 		originalPath := r.URL.Path
-		// cleanPath is copied directly from net/http/server.go
-		// it returns the canonical path for p, eliminating . and .. elements.
-		cleanPath := func(p string) string {
-			if p == "" {
-				return "/"
-			}
-			if p[0] != '/' {
-				p = "/" + p
-			}
-			np := path.Clean(p)
-			// path.Clean removes trailing slash except for root;
-			// put the trailing slash back if necessary.
-			if p[len(p)-1] == '/' && np != "/" {
-				// Fast path for common case of p being the string we want:
-				if len(p) == len(np)+1 && strings.HasPrefix(p, np) {
-					np = p
-				} else {
-					np += "/"
-				}
-			}
-			return np
-		}
 		cleanedPath := cleanPath(originalPath)
+		ocspBypass := originalPath != cleanedPath && isOCSPGetWithEncodedSlashes(r, sysPrefix)
+		if ocspBypass {
+			r = r.WithContext(context.WithValue(r.Context(), ocspEncodedSlashBypassKey{}, true))
+		}
 		switch {
-		case originalPath != cleanedPath:
+		case originalPath != cleanedPath && !ocspBypass:
 			redirectURL := escapeAmbiguousLeadingChar(cleanedPath)
 			if r.URL.RawQuery != "" {
 				redirectURL += "?" + r.URL.RawQuery
@@ -717,6 +720,90 @@ func wrapGenericHandler(core *vault.Core, h http.Handler, props *vault.HandlerPr
 		cancelFunc()
 	}
 	return http.HandlerFunc(hf)
+}
+
+type ocspEncodedSlashBypassKey struct{}
+
+// cleanPath is copied directly from net/http/server.go;
+// it returns the canonical path for p, eliminating . and .. elements.
+func cleanPath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if p[0] != '/' {
+		p = "/" + p
+	}
+	np := path.Clean(p)
+	// path.Clean removes trailing slash except for root;
+	// put the trailing slash back if necessary.
+	if p[len(p)-1] == '/' && np != "/" {
+		// Fast path for common case of p being the string we want:
+		if len(p) == len(np)+1 && strings.HasPrefix(p, np) {
+			np = p
+		} else {
+			np += "/"
+		}
+	}
+	return np
+}
+
+// isOCSPGetWithEncodedSlashes reports whether r is a GET OCSP request whose
+// Base64 payload contains percent-encoded slashes (e.g. %2F%2F) that decode to
+// consecutive slashes in r.URL.Path, while the wire path and mount prefix are
+// already canonical. RFC 6960 Appendix A.1.1 encodes DER OCSP GET requests as
+// URL-encoded standard Base64 in the request path.
+func isOCSPGetWithEncodedSlashes(r *http.Request, sysPrefix string) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if !strings.HasPrefix(r.URL.Path, "/v1/") ||
+		strings.HasPrefix(r.URL.Path, "/v1/sys/") ||
+		strings.HasPrefix(r.URL.Path, sysPrefix) {
+		return false
+	}
+	if r.URL.RawPath == "" || cleanPath(r.URL.RawPath) != r.URL.RawPath {
+		return false
+	}
+	prefix, payload, ok := splitOCSPGetPath(r.URL.Path)
+	return ok && payload != "" && cleanPath(prefix) == prefix
+}
+
+// splitOCSPGetPath finds the earliest /ocsp/ or /unified-ocsp/ marker after
+// the mount segment whose trailing payload is non-empty standard Base64.
+func splitOCSPGetPath(p string) (prefix, payload string, ok bool) {
+	b64Start := len(p)
+	for b64Start > 0 && isStandardBase64Byte(p[b64Start-1]) {
+		b64Start--
+	}
+
+	bestSplit := -1
+	for _, marker := range []string{"/ocsp/", "/unified-ocsp/"} {
+		for offset := len("/v1/"); offset < len(p); {
+			idx := strings.Index(p[offset:], marker)
+			if idx < 0 {
+				break
+			}
+			splitAt := offset + idx + len(marker)
+			if splitAt >= b64Start && splitAt < len(p) {
+				if bestSplit == -1 || splitAt < bestSplit {
+					bestSplit = splitAt
+				}
+				break
+			}
+			offset += idx + 1
+		}
+	}
+	if bestSplit == -1 {
+		return "", "", false
+	}
+	return p[:bestSplit], p[bestSplit:], true
+}
+
+func isStandardBase64Byte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') ||
+		(c >= 'a' && c <= 'z') ||
+		(c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '='
 }
 
 func WrapForwardedForHandler(h http.Handler, l *configutil.Listener) http.Handler {
@@ -1500,6 +1587,9 @@ func respondStandby(core *vault.Core, w http.ResponseWriter, r *http.Request) {
 	originalPath, ok := logical.ContextOriginalRequestPathValue(ctx)
 	if ok {
 		finalURL.Path = originalPath
+	}
+	if ctx.Value(ocspEncodedSlashBypassKey{}) == true && reqURL.RawPath != "" {
+		finalURL.RawPath = reqURL.RawPath
 	}
 
 	// Ensure there is a scheme, default to https
