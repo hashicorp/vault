@@ -176,7 +176,8 @@ func (c *Core) enableAudit(ctx context.Context, entry *MountEntry, updateStorage
 	// Mark the view as read-only until the mounting is complete and
 	// ensure that it is reset after. This ensures that there will be no
 	// writes during the construction of the backend.
-	defer view.setReadOnlyErr(view.getReadOnlyErr())
+	origReadOnlyErr := view.getReadOnlyErr()
+	defer view.setReadOnlyErr(origReadOnlyErr)
 	view.setReadOnlyErr(logical.ErrSetupReadOnly)
 
 	// Lookup the new backend
@@ -204,6 +205,11 @@ func (c *Core) enableAudit(ctx context.Context, entry *MountEntry, updateStorage
 	// Now that we're happy that the backend has been created correctly, we can
 	// try to register the backend with the audit broker.
 	// An error at this point doesn't cause issues anywhere outside the broker.
+	// Restore the view's original read-only state before registering the
+	// backend with the broker, so concurrent requests routed to the new device
+	// can persist its salt while persistAudit is still running.
+	view.setReadOnlyErr(origReadOnlyErr)
+
 	err = c.auditBroker.Register(backend, entry.Local)
 	if err != nil {
 		return fmt.Errorf("failed to register %q audit backend %q: %w", entry.Type, entry.Path, err)
