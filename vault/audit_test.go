@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/hashicorp/vault/sdk/helper/jsonutil"
 	"github.com/hashicorp/vault/sdk/helper/logging"
 	"github.com/hashicorp/vault/sdk/logical"
+	"github.com/hashicorp/vault/sdk/physical"
+	"github.com/hashicorp/vault/sdk/physical/inmem"
 	"github.com/mitchellh/copystructure"
 	"github.com/stretchr/testify/require"
 )
@@ -47,6 +50,92 @@ func TestAudit_ReadOnlyViewDuringMount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
+}
+
+type blockingAuditPutPhysical struct {
+	inner   physical.Backend
+	armed   atomic.Bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingAuditPutPhysical) Put(ctx context.Context, entry *physical.Entry) error {
+	if b.armed.Load() && strings.HasSuffix(entry.Key, coreAuditConfigPath) {
+		if b.armed.CompareAndSwap(true, false) {
+			close(b.started)
+			<-b.release
+		}
+	}
+	return b.inner.Put(ctx, entry)
+}
+
+func (b *blockingAuditPutPhysical) Get(ctx context.Context, key string) (*physical.Entry, error) {
+	return b.inner.Get(ctx, key)
+}
+
+func (b *blockingAuditPutPhysical) Delete(ctx context.Context, key string) error {
+	return b.inner.Delete(ctx, key)
+}
+
+func (b *blockingAuditPutPhysical) List(ctx context.Context, prefix string) ([]string, error) {
+	return b.inner.List(ctx, prefix)
+}
+
+func TestAudit_WritableViewOnceRegistered(t *testing.T) {
+	basePhys, err := inmem.NewInmem(nil, log.NewNullLogger())
+	require.NoError(t, err)
+	phys := &blockingAuditPutPhysical{
+		inner:   basePhys,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+
+	c, err := NewCore(&CoreConfig{
+		Physical:     phys,
+		DisableMlock: true,
+		AuditBackends: map[string]audit.Factory{
+			audit.TypeFile: audit.NewFileBackend,
+		},
+	})
+	require.NoError(t, err)
+	defer c.Shutdown()
+	TestInitUnsealCore(t, c)
+
+	me := &MountEntry{
+		Table: auditTableType,
+		Path:  "first",
+		Type:  audit.TypeFile,
+		Options: map[string]string{
+			"file_path": "discard",
+		},
+	}
+
+	ctx := namespace.RootContext(context.Background())
+	phys.armed.Store(true)
+
+	enableErrCh := make(chan error, 1)
+	go func() {
+		enableErrCh <- c.enableAudit(ctx, me, true)
+	}()
+
+	select {
+	case <-phys.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for persistAudit to start")
+	}
+
+	logErr := c.auditBroker.LogRequest(ctx, &logical.LogInput{
+		Auth: &logical.Auth{ClientToken: "test-token"},
+		Request: &logical.Request{
+			ID:        "req-1",
+			Operation: logical.UpdateOperation,
+			Path:      "sys/mounts/test",
+		},
+	})
+	close(phys.release)
+
+	require.NoError(t, <-enableErrCh)
+	require.NoError(t, logErr)
 }
 
 func TestCore_EnableAudit(t *testing.T) {
