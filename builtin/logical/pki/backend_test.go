@@ -16,6 +16,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	_ "embed"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
@@ -65,6 +66,22 @@ import (
 )
 
 var stepCount = 0
+
+// The fixtures below are throwaway self-signed roots used by the import tests.
+// They live in test-fixtures/ so they are kept out of the test source.
+var (
+	// fixtureRootNewBundlePEM is a root certificate and its private key, with
+	// no CRL signing key usage.
+	//
+	//go:embed test-fixtures/root-new-bundle.pem
+	fixtureRootNewBundlePEM string
+
+	// fixtureRSAPSSOIDCertPEM is a root certificate carrying the rsaPSS OID,
+	// which Vault is expected to reject on import.
+	//
+	//go:embed test-fixtures/rsa-pss-oid-cert.pem
+	fixtureRSAPSSOIDCertPEM string
+)
 
 // From builtin/credential/cert/test-fixtures/root/rootcacert.pem
 const (
@@ -296,6 +313,76 @@ func TestPKI_NotAfterRespectsRoleMaxTTL(t *testing.T) {
 	require.NoError(t, err)
 
 	require.WithinDuration(t, now.Add(time.Hour), parsedCertBundle.Certificate.NotAfter, 5*time.Second)
+}
+
+// TestPKI_NotAfterMountMaxLeaseTTLOnSign verifies that the mount's max_lease_ttl
+// also caps a request-supplied not_after on the sign endpoint, not just issue.
+func TestPKI_NotAfterMountMaxLeaseTTLOnSign(t *testing.T) {
+	t.Parallel()
+	b, s := CreateBackendWithStorage(t)
+
+	_, err := CBWrite(b, s, "root/generate/internal", map[string]interface{}{
+		"common_name": "myvault.com",
+		"not_after":   "9999-12-31T23:59:59Z",
+	})
+	require.NoError(t, err)
+	_, err = CBWrite(b, s, "roles/example", map[string]interface{}{
+		"allow_any_name":         true,
+		"key_type":               "ec",
+		"allowed_serial_numbers": "*",
+	})
+	require.NoError(t, err)
+
+	_, csrPem := generateTestCsr(t, certutil.ECPrivateKey, 256)
+	now := time.Now()
+	resp, err := CBWrite(b, s, "sign/example", map[string]interface{}{
+		"common_name": "example.com",
+		"csr":         csrPem,
+		"not_after":   now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
+	})
+	require.NoError(t, err)
+
+	cert := parseCert(t, resp.Data["certificate"].(string))
+	require.WithinDuration(t, now.Add(b.System().MaxLeaseTTL()), cert.NotAfter, 5*time.Second)
+}
+
+// TestPKI_NotAfterMountMaxLeaseTTLScope verifies the limits of the mount max
+// cap: a not_after set on the role by an admin (the 802.1AR device certificate
+// use case) and a not_after sent to sign-verbatim, which has no stored role,
+// are both left uncapped.
+func TestPKI_NotAfterMountMaxLeaseTTLScope(t *testing.T) {
+	t.Parallel()
+	b, s := CreateBackendWithStorage(t)
+
+	_, err := CBWrite(b, s, "root/generate/internal", map[string]interface{}{
+		"common_name": "myvault.com",
+		"not_after":   "9999-12-31T23:59:59Z",
+	})
+	require.NoError(t, err)
+	_, err = CBWrite(b, s, "roles/device", map[string]interface{}{
+		"allowed_domains":    "example.com",
+		"allow_bare_domains": true,
+		"not_after":          "9999-12-31T23:59:59Z",
+	})
+	require.NoError(t, err)
+
+	resp, err := CBWrite(b, s, "issue/device", map[string]interface{}{
+		"common_name": "example.com",
+	})
+	require.NoError(t, err)
+	cert := parseCert(t, resp.Data["certificate"].(string))
+	require.Equal(t, "9999-12-31T23:59:59Z", cert.NotAfter.Format(time.RFC3339),
+		"a not_after configured on the role should not be capped by the mount max")
+
+	_, csrPem := generateTestCsr(t, certutil.ECPrivateKey, 256)
+	resp, err = CBWrite(b, s, "sign-verbatim", map[string]interface{}{
+		"csr":       csrPem,
+		"not_after": "9999-12-31T23:59:59Z",
+	})
+	require.NoError(t, err)
+	cert = parseCert(t, resp.Data["certificate"].(string))
+	require.Equal(t, "9999-12-31T23:59:59Z", cert.NotAfter.Format(time.RFC3339),
+		"sign-verbatim should not be capped by the mount max")
 }
 
 func TestBackend_InvalidParameter(t *testing.T) {
@@ -5581,55 +5668,7 @@ func TestIssuersWithoutCRLBits(t *testing.T) {
 	b, s := CreateBackendWithStorage(t)
 
 	// Importing a root without CRL signing bits should work fine.
-	customBundleWithoutCRLBits := `
------BEGIN CERTIFICATE-----
-MIIDGTCCAgGgAwIBAgIBATANBgkqhkiG9w0BAQsFADATMREwDwYDVQQDDAhyb290
-LW5ldzAeFw0yMjA4MjQxMjEzNTVaFw0yMzA5MDMxMjEzNTVaMBMxETAPBgNVBAMM
-CHJvb3QtbmV3MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAojTA/Mx7
-LVW/Zgn/N4BqZbaF82MrTIBFug3ob7mqycNRlWp4/PH8v37+jYn8e691HUsKjden
-rDTrO06kiQKiJinAzmlLJvgcazE3aXoh7wSzVG9lFHYvljEmVj+yDbkeaqaCktup
-skuNjxCoN9BLmKzZIwVCHn92ZHlhN6LI7CNaU3SDJdu7VftWF9Ugzt9FIvI+6Gcn
-/WNE9FWvZ9o7035rZ+1vvTn7/tgxrj2k3XvD51Kq4tsSbqjnSf3QieXT6E6uvtUE
-TbPp3xjBElgBCKmeogR1l28rs1aujqqwzZ0B/zOeF8ptaH0aZOIBsVDJR8yTwHzq
-s34hNdNfKLHzOwIDAQABo3gwdjAdBgNVHQ4EFgQUF4djNmx+1+uJINhZ82pN+7jz
-H8EwHwYDVR0jBBgwFoAUF4djNmx+1+uJINhZ82pN+7jzH8EwDwYDVR0TAQH/BAUw
-AwEB/zAOBgNVHQ8BAf8EBAMCAoQwEwYDVR0lBAwwCgYIKwYBBQUHAwEwDQYJKoZI
-hvcNAQELBQADggEBAICQovBz4KLWlLmXeZ2Vf6WfQYyGNgGyJa10XNXtWQ5dM2NU
-OLAit4x1c2dz+aFocc8ZsX/ikYi/bruT2rsGWqMAGC4at3U4GuaYGO5a6XzMKIDC
-nxIlbiO+Pn6Xum7fAqUri7+ZNf/Cygmc5sByi3MAAIkszeObUDZFTJL7gEOuXIMT
-rKIXCINq/U+qc7m9AQ8vKhF1Ddj+dLGLzNQ5j3cKfilPs/wRaYqbMQvnmarX+5Cs
-k1UL6kWSQsiP3+UWaBlcWkmD6oZ3fIG7c0aMxf7RISq1eTAM9XjH3vMxWQJlS5q3
-2weJ2LYoPe/DwX5CijR0IezapBCrin1BscJMLFQ=
------END CERTIFICATE-----
------BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCiNMD8zHstVb9m
-Cf83gGpltoXzYytMgEW6DehvuarJw1GVanj88fy/fv6Nifx7r3UdSwqN16esNOs7
-TqSJAqImKcDOaUsm+BxrMTdpeiHvBLNUb2UUdi+WMSZWP7INuR5qpoKS26myS42P
-EKg30EuYrNkjBUIef3ZkeWE3osjsI1pTdIMl27tV+1YX1SDO30Ui8j7oZyf9Y0T0
-Va9n2jvTfmtn7W+9Ofv+2DGuPaTde8PnUqri2xJuqOdJ/dCJ5dPoTq6+1QRNs+nf
-GMESWAEIqZ6iBHWXbyuzVq6OqrDNnQH/M54Xym1ofRpk4gGxUMlHzJPAfOqzfiE1
-018osfM7AgMBAAECggEAAVd6kZZaN69IZITIc1vHRYa2rlZpKS2JP7c8Vd3Z/4Fz
-ZZvnJ7LgVAmUYg5WPZ2sOqBNLfKVN/oke5Q0dALgdxYl7dWQIhPjHeRFbZFtjqEV
-OXZGBniamMO/HSKGWGrqFf7BM/H7AhClUwQgjnzVSz+B+LJJidM+SVys3n1xuDmC
-EP+iOda+bAHqHv/7oCELQKhLmCvPc9v2fDy+180ttdo8EHuxwVnKiyR/ryKFhSyx
-K1wgAPQ9jO+V+GESL90rqpX/r501REsIOOpm4orueelHTD4+dnHxvUPqJ++9aYGX
-79qBNPPUhxrQI1yoHxwW0cTxW5EqkZ9bT2lSd5rjcQKBgQDNyPBpidkHPrYemQDT
-RldtS6FiW/jc1It/CRbjU4A6Gi7s3Cda43pEUObKNLeXMyLQaMf4GbDPDX+eh7B8
-RkUq0Q/N0H4bn1hbxYSUdgv0j/6czpMo6rLcJHGwOTSpHGsNsxSLL7xlpgzuzqrG
-FzEgjMA1aD3w8B9+/77AoSLoMQKBgQDJyYMw82+euLYRbR5Wc/SbrWfh2n1Mr2BG
-pp1ZNYorXE5CL4ScdLcgH1q/b8r5XGwmhMcpeA+geAAaKmk1CGG+gPLoq20c9Q1Y
-Ykq9tUVJasIkelvbb/SPxyjkJdBwylzcPP14IJBsqQM0be+yVqLJJVHSaoKhXZcl
-IW2xgCpjKwKBgFpeX5U5P+F6nKebMU2WmlYY3GpBUWxIummzKCX0SV86mFjT5UR4
-mPzfOjqaI/V2M1eqbAZ74bVLjDumAs7QXReMb5BGetrOgxLqDmrT3DQt9/YMkXtq
-ddlO984XkRSisjB18BOfhvBsl0lX4I7VKHHO3amWeX0RNgOjc7VMDfRBAoGAWAQH
-r1BfvZHACLXZ58fISCdJCqCsysgsbGS8eW77B5LJp+DmLQBT6DUE9j+i/0Wq/ton
-rRTrbAkrsj4RicpQKDJCwe4UN+9DlOu6wijRQgbJC/Q7IOoieJxcX7eGxcve2UnZ
-HY7GsD7AYRwa02UquCYJHIjM1enmxZFhMW1AD+UCgYEAm4jdNz5e4QjA4AkNF+cB
-ZenrAZ0q3NbTyiSsJEAtRe/c5fNFpmXo3mqgCannarREQYYDF0+jpSoTUY8XAc4q
-wL7EZNzwxITLqBnnHQbdLdAvYxB43kvWTy+JRK8qY9LAMCCFeDoYwXkWV4Wkx/b0
-TgM7RZnmEjNdeaa4M52o7VY=
------END PRIVATE KEY-----
-	`
+	customBundleWithoutCRLBits := fixtureRootNewBundlePEM
 	resp, err := CBWrite(b, s, "issuers/import/bundle", map[string]interface{}{
 		"pem_bundle": customBundleWithoutCRLBits,
 	})
@@ -6211,29 +6250,7 @@ E/0kiZ4swUMyI4tYSbM=
 	require.Error(t, err, "expected error importing PKCS8 rsaPSS OID key")
 
 	// Importing a cert with rsaPSS OID should also fail
-	rsaOIDCert := `
------BEGIN CERTIFICATE-----
-MIIDfjCCAjGgAwIBAgIBATBCBgkqhkiG9w0BAQowNaAPMA0GCWCGSAFlAwQCAQUA
-oRwwGgYJKoZIhvcNAQEIMA0GCWCGSAFlAwQCAQUAogQCAgDeMBMxETAPBgNVBAMM
-CHJvb3Qtb2xkMB4XDTIyMDkxNjE0MDEwM1oXDTIzMDkyNjE0MDEwM1owEzERMA8G
-A1UEAwwIcm9vdC1vbGQwggEgMAsGCSqGSIb3DQEBCgOCAQ8AMIIBCgKCAQEAtN0/
-NPuJHLuyEdBrtUikXoXOV741XZcNvLAIVBIqDA0ege2gXt9A15FGUI4X3u6kT16F
-l6MRdtUZ/qNSVs15nK9A1PI/AVekMgTVFTnoCzs550CKN8iRk9Om+lwHimpyXxKk
-FW69v8fsXwKEBsz69jjT7HV9VZQ7fQhmE79brAMuwKP1fUQKdHq5OBKtQ7Cl3Gmi
-pp0izCsVuQIEkBHvT3UUgyaSp2n+FONpOiyuBoYUH5tVEv9sZzBqSsrYBJYF+Gvf
-nFy9AcTdqRe2VX2SjjWjDF84T30OBA798gIFIPwu9R4OjWOlPeh2bo2kGeo3AITj
-wFZ28m7kS7kcOtvHpwIDAQABo3UwczAdBgNVHQ4EFgQUVGkTAUJ8inxIVGBlfxf4
-cDhRSnowHwYDVR0jBBgwFoAUVGkTAUJ8inxIVGBlfxf4cDhRSnowDAYDVR0TBAUw
-AwEB/zAOBgNVHQ8BAf8EBAMCAYYwEwYDVR0lBAwwCgYIKwYBBQUHAwEwQgYJKoZI
-hvcNAQEKMDWgDzANBglghkgBZQMEAgEFAKEcMBoGCSqGSIb3DQEBCDANBglghkgB
-ZQMEAgEFAKIEAgIA3gOCAQEAQZ3iQ3NjvS4FYJ5WG41huZI0dkvNFNan+ZYWlYHJ
-MIQhbFogb/UQB0rlsuldG0+HF1RDXoYNuThfzt5hiBWYEtMBNurezvnOn4DF0hrl
-Uk3sBVnvTalVXg+UVjqh9hBGB75JYJl6a5Oa2Zrq++4qGNwjd0FqgnoXzqS5UGuB
-TJL8nlnXPuOIK3VHoXEy7l9GtvEzKcys0xa7g1PYpaJ5D2kpbBJmuQGmU6CDcbP+
-m0hI4QDfVfHtnBp2VMCvhj0yzowtwF4BFIhv4EXZBU10mzxVj0zyKKft9++X8auH
-nebuK22ZwzbPe4NhOvAdfNDElkrrtGvTnzkDB7ezPYjelA==
------END CERTIFICATE-----
-`
+	rsaOIDCert := fixtureRSAPSSOIDCertPEM
 	_, err = CBWrite(b, s, "issuers/import/bundle", map[string]interface{}{
 		"pem_bundle": rsaOIDCert,
 	})

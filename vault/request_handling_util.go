@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 //go:build !enterprise
@@ -61,6 +61,10 @@ func getUserFailedLoginInfo(ctx context.Context, c *Core, userInfo FailedLoginUs
 
 func updateUserFailedLoginInfo(ctx context.Context, c *Core, userInfo FailedLoginUser, failedLoginInfo *FailedLoginInfo, deleteEntry bool) error {
 	return c.LocalUpdateUserFailedLoginInfo(ctx, userInfo, failedLoginInfo, deleteEntry)
+}
+
+func recordUserFailedLogin(ctx context.Context, c *Core, userInfo FailedLoginUser) error {
+	return c.LocalRecordUserFailedLogin(ctx, userInfo)
 }
 
 func possiblyForwardAliasCreation(ctx context.Context, c *Core, inErr error, auth *logical.Auth, entity *identity.Entity) (*identity.Entity, bool, error) {

@@ -31,6 +31,9 @@ var writeOnlyConnectionDetails = []string{
 	"private_key",
 	"service_account_json",
 	"secret_access_key",
+	"tls_certificate_key",
+	"pem_bundle",
+	"pem_json",
 }
 
 const displayNameTruncateWarning = "username_template references .DisplayName without a " +
