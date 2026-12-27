@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	backoff "github.com/cenkalti/backoff/v4"
+	backoff "github.com/cenkalti/backoff/v7"
 	"github.com/gocql/gocql"
 	"github.com/hashicorp/vault/helper/testhelpers/cassandra"
 	dbplugin "github.com/hashicorp/vault/sdk/database/dbplugin/v5"
@@ -250,12 +250,13 @@ func assertCreds(t testing.TB, address string, port int, username, password stri
 		return connect(t, address, port, username, password, sslOpts)
 	}
 	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = timeout
 	bo.InitialInterval = 500 * time.Millisecond
 	bo.MaxInterval = bo.InitialInterval
 	bo.RandomizationFactor = 0.0
 
-	err := backoff.Retry(op, bo)
+	_, err := backoff.Retry(context.Background(), func() (struct{}, error) {
+		return struct{}{}, op()
+	}, backoff.WithBackOff(bo), backoff.WithMaxElapsedTime(timeout))
 	if err != nil {
 		t.Fatalf("failed to connect after %s: %s", timeout, err)
 	}
@@ -292,12 +293,13 @@ func assertNoCreds(t testing.TB, address string, port int, username, password st
 		return nil
 	}
 	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = timeout
 	bo.InitialInterval = 500 * time.Millisecond
 	bo.MaxInterval = bo.InitialInterval
 	bo.RandomizationFactor = 0.0
 
-	err := backoff.Retry(op, bo)
+	_, err := backoff.Retry(context.Background(), func() (struct{}, error) {
+		return struct{}{}, op()
+	}, backoff.WithBackOff(bo), backoff.WithMaxElapsedTime(timeout))
 	if err != nil {
 		t.Fatalf("successfully connected after %s when it shouldn't", timeout)
 	}
