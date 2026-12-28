@@ -845,6 +845,11 @@ func TestPki_RolePatch(t *testing.T) {
 			Patched: false,
 		},
 		{
+			Field:   "allowed_ip_sans",
+			Before:  []string{"192.0.2.0/24"},
+			Patched: []string{"10.0.0.0/8", "2001:db8::/32"},
+		},
+		{
 			Field:   "allowed_uri_sans",
 			Before:  []string{"gopher://*"},
 			Patched: []string{"https://*"},

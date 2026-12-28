@@ -261,6 +261,12 @@ func GenerateCreationBundle(b logical.SystemView, role *RoleEntry, entityInfo En
 				if !role.AllowIPSANs {
 					return nil, nil, errutil.UserError{Err: "IP Subject Alternative Names are not allowed in this role, but was provided some via CSR"}
 				}
+				for _, ip := range csr.IPAddresses {
+					if !ValidateIPSAN(role, ip) {
+						return nil, nil, errutil.UserError{Err: fmt.Sprintf(
+							"IP Subject Alternative Name %s is not allowed by this role", ip)}
+					}
+				}
 				ipAddresses = csr.IPAddresses
 			}
 		} else {
@@ -275,6 +281,10 @@ func GenerateCreationBundle(b logical.SystemView, role *RoleEntry, entityInfo En
 					if parsedIP == nil {
 						return nil, nil, errutil.UserError{Err: fmt.Sprintf(
 							"the value %q is not a valid IP address", v)}
+					}
+					if !ValidateIPSAN(role, parsedIP) {
+						return nil, nil, errutil.UserError{Err: fmt.Sprintf(
+							"IP Subject Alternative Name %s is not allowed by this role", parsedIP)}
 					}
 					ipAddresses = append(ipAddresses, parsedIP)
 				}
@@ -977,6 +987,64 @@ func ValidateURISAN(b logical.SystemView, role *RoleEntry, entityInfo EntityInfo
 		}
 	}
 	return valid
+}
+
+func parseAllowedIPSAN(entry string) (net.IP, *net.IPNet, bool, error) {
+	if entry == "*" {
+		return nil, nil, true, nil
+	}
+	if _, ipNet, err := net.ParseCIDR(entry); err == nil {
+		return nil, ipNet, false, nil
+	}
+	if ip := net.ParseIP(entry); ip != nil {
+		return ip, nil, false, nil
+	}
+	return nil, nil, false, fmt.Errorf("invalid allowed_ip_sans entry %q: must be a valid IP address, CIDR range, or \"*\"", entry)
+}
+
+// ValidateAllowedIPSANs verifies that every non-empty entry in allowed is a
+// valid IP address, CIDR range, or "*".
+func ValidateAllowedIPSANs(allowed []string) error {
+	for _, entry := range allowed {
+		if entry == "" {
+			continue
+		}
+		if _, _, _, err := parseAllowedIPSAN(entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateIPSAN reports whether ip is permitted by the role's IP SAN policy.
+// When allow_ip_sans is true and allowed_ip_sans is empty, any valid IP is allowed.
+func ValidateIPSAN(role *RoleEntry, ip net.IP) bool {
+	if !role.AllowIPSANs || ip == nil {
+		return false
+	}
+
+	hasConstraint := false
+	for _, entry := range role.AllowedIPSANs {
+		if entry == "" {
+			continue
+		}
+		hasConstraint = true
+		allowedIP, ipNet, allowAll, err := parseAllowedIPSAN(entry)
+		if err != nil {
+			continue
+		}
+		if allowAll {
+			return true
+		}
+		if ipNet != nil && ipNet.Contains(ip) {
+			return true
+		}
+		if allowedIP != nil && allowedIP.Equal(ip) {
+			return true
+		}
+	}
+
+	return !hasConstraint
 }
 
 // ValidateUserId Returns bool stating whether the given UserId is Valid

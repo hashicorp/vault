@@ -62,6 +62,18 @@ func TestACME_ValidateIdentifiersAgainstRole(t *testing.T) {
 			expectErr:   true,
 		},
 		{
+			name:        "allowed-ip-sans-permits-ip-in-cidr",
+			role:        buildTestRole(t, map[string]interface{}{"allowed_ip_sans": []string{"192.168.0.0/24"}}),
+			identifiers: _buildACMEIdentifiers("192.168.0.1"),
+			expectErr:   false,
+		},
+		{
+			name:        "allowed-ip-sans-forbids-ip-outside-cidr",
+			role:        buildTestRole(t, map[string]interface{}{"allowed_ip_sans": []string{"192.168.0.0/24"}}),
+			identifiers: _buildACMEIdentifiers("10.0.0.1"),
+			expectErr:   true,
+		},
+		{
 			name: "role-no-wildcards-allowed-without",
 			role: buildTestRole(t, map[string]interface{}{
 				"allow_subdomains":            true,
@@ -699,6 +711,25 @@ func TestACMEFinalizeOrder_RoleConstraintsEnforcedAtIssuance(t *testing.T) {
 		certsBefore := tc.countStoredCerts(t)
 		_, err := tc.runFinalize()
 		require.Error(t, err, "finalize must be rejected when IP SANs are disallowed by the role")
+		require.Equal(t, certsBefore, tc.countStoredCerts(t), "no new certificate must be stored on rejection")
+	})
+
+	t.Run("ip san not permitted by allowed_ip_sans is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		ip := "10.0.0.1"
+		tc := setupACMEFinalizeTestWithCSR(t, ip, &x509.CertificateRequest{
+			IPAddresses: []net.IP{net.ParseIP(ip)},
+		})
+		tc.role = buildTestRole(t, map[string]interface{}{
+			"key_type":        "any",
+			"allow_ip_sans":   true,
+			"allowed_ip_sans": []interface{}{"192.168.0.0/24"},
+		})
+
+		certsBefore := tc.countStoredCerts(t)
+		_, err := tc.runFinalize()
+		require.Error(t, err, "finalize must be rejected when IP SAN is outside allowed_ip_sans")
 		require.Equal(t, certsBefore, tc.countStoredCerts(t), "no new certificate must be stored on rejection")
 	})
 

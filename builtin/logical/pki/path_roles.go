@@ -146,6 +146,13 @@ CN and DNS SANs, and the host part of email addresses. Defaults to true.`,
 Any valid IP is accepted and No authorization checking is performed.`,
 		},
 
+		"allowed_ip_sans": {
+			Type:     framework.TypeCommaStringSlice,
+			Required: true,
+			Description: `If set, an array of allowed IP addresses or CIDR ranges for
+IP Subject Alternative Names.`,
+		},
+
 		"allowed_uri_sans": {
 			Type:     framework.TypeCommaStringSlice,
 			Required: true,
@@ -536,6 +543,15 @@ Any valid IP is accepted and No authorization checking is performed.`,
 				DisplayAttrs: &framework.DisplayAttributes{
 					Name:  "Allow IP Subject Alternative Names",
 					Value: true,
+				},
+			},
+
+			"allowed_ip_sans": {
+				Type: framework.TypeCommaStringSlice,
+				Description: `If set, an array of allowed IP addresses or CIDR ranges for
+IP Subject Alternative Names.`,
+				DisplayAttrs: &framework.DisplayAttributes{
+					Name: "Allowed IP Subject Alternative Names",
 				},
 			},
 
@@ -1020,6 +1036,7 @@ func (b *backend) pathRoleCreate(ctx context.Context, req *logical.Request, data
 		AllowedURISANsTemplate:        data.Get("allowed_uri_sans_template").(bool),
 		EnforceHostnames:              data.Get("enforce_hostnames").(bool),
 		AllowIPSANs:                   data.Get("allow_ip_sans").(bool),
+		AllowedIPSANs:                 data.Get("allowed_ip_sans").([]string),
 		AllowedURISANs:                data.Get("allowed_uri_sans").([]string),
 		ServerFlag:                    data.Get("server_flag").(bool),
 		ClientFlag:                    data.Get("client_flag").(bool),
@@ -1159,6 +1176,10 @@ func validateRole(b *backend, entry *issuing.RoleEntry, ctx context.Context, s l
 		warnings = append(warnings, err.Error())
 	}
 
+	if err := issuing.ValidateAllowedIPSANs(entry.AllowedIPSANs); err != nil {
+		return err.Error(), nil, nil
+	}
+
 	if entry.SerialNumberSource != "" &&
 		entry.SerialNumberSource != "json-csr" &&
 		entry.SerialNumberSource != "json" {
@@ -1284,6 +1305,7 @@ func (b *backend) pathRolePatch(ctx context.Context, req *logical.Request, data 
 		AllowedURISANsTemplate:        getWithExplicitDefault(data, "allowed_uri_sans_template", oldEntry.AllowedURISANsTemplate).(bool),
 		EnforceHostnames:              getWithExplicitDefault(data, "enforce_hostnames", oldEntry.EnforceHostnames).(bool),
 		AllowIPSANs:                   getWithExplicitDefault(data, "allow_ip_sans", oldEntry.AllowIPSANs).(bool),
+		AllowedIPSANs:                 getWithExplicitDefault(data, "allowed_ip_sans", oldEntry.AllowedIPSANs).([]string),
 		AllowedURISANs:                getWithExplicitDefault(data, "allowed_uri_sans", oldEntry.AllowedURISANs).([]string),
 		ServerFlag:                    getWithExplicitDefault(data, "server_flag", oldEntry.ServerFlag).(bool),
 		ClientFlag:                    getWithExplicitDefault(data, "client_flag", oldEntry.ClientFlag).(bool),

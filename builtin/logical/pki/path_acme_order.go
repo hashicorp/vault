@@ -495,6 +495,11 @@ func (b *backend) validateIdentifiersAgainstRole(role *issuing.RoleEntry, identi
 				return fmt.Errorf("%w: role (%s) does not allow IP sans, so cannot issue certificate for %v",
 					ErrRejectedIdentifier, role.Name, identifier.OriginalValue)
 			}
+			parsedIP := net.ParseIP(identifier.OriginalValue)
+			if parsedIP == nil || !issuing.ValidateIPSAN(role, parsedIP) {
+				return fmt.Errorf("%w: role (%s) does not allow IP SAN %v",
+					ErrRejectedIdentifier, role.Name, identifier.OriginalValue)
+			}
 		default:
 			return fmt.Errorf("unknown type of identifier: %v for %v", identifier.Type, identifier.OriginalValue)
 		}
