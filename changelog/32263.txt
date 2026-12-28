@@ -1,0 +1,3 @@
+```release-note:bug
+http: Return 409 instead of a 307 redirect when a standby forwarded a request to the active node but lost the response, so clients do not repeat a request that may already have been processed.
+```
