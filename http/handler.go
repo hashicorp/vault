@@ -1273,6 +1273,10 @@ func handleRequestForwarding(core *vault.Core, handler http.Handler) http.Handle
 	})
 }
 
+// errForwardingOutcomeUnknown is returned to the client when a standby sent a
+// request to the active node but did not receive the response.
+var errForwardingOutcomeUnknown = errors.New("error forwarding request to the active node; the request may already have been processed there, so its outcome is unknown and it was not redirected")
+
 func forwardRequest(core *vault.Core, w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(vault.IntNoForwardingHeaderName) != "" {
 		respondStandby(core, w, r)
@@ -1325,7 +1329,19 @@ func forwardRequest(core *vault.Core, w http.ResponseWriter, r *http.Request) {
 			core.Logger().Trace("this node is not a member of the HA cluster", "error", err)
 			respondError(w, http.StatusInternalServerError, err)
 			return
+		case errors.Is(err, vault.ErrForwardingFailed):
+			// The request was sent to the active node, but the response was
+			// lost, so the active node may already have processed it. A 307
+			// would make clients that follow redirects send the request again,
+			// which can run a non-idempotent write twice. Answer with an error
+			// that says the outcome is unknown instead. 409 is used rather than
+			// a 5xx because the Vault API client retries 5xx responses (except
+			// 501) by default, which would send the request again as well.
+			core.Logger().Error("forward request error", "error", err)
+			respondError(w, http.StatusConflict, errForwardingOutcomeUnknown)
+			return
 		default:
+			// The request was not sent to the active node, so redirecting is safe.
 			core.Logger().Error("forward request error", "error", err)
 		}
 

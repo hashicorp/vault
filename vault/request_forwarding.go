@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	log "github.com/hashicorp/go-hclog"
@@ -30,6 +31,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 )
 
@@ -397,6 +399,7 @@ func (c *Core) refreshRequestForwardingConnection(ctx context.Context, clusterAd
 		}),
 		grpc.WithStreamInterceptor(haMembershipStreamClientInterceptor(c, removableHABackend)),
 		grpc.WithUnaryInterceptor(haMembershipUnaryClientInterceptor(c, removableHABackend)),
+		grpc.WithStatsHandler(forwardingSendStatsHandler{}),
 		grpc.WithDefaultCallOptions(
 			grpc.MaxCallRecvMsgSize(math.MaxInt32),
 			grpc.MaxCallSendMsgSize(math.MaxInt32),
@@ -447,6 +450,35 @@ func (c *Core) clearForwardingClients() {
 	c.rpcLastSuccessfulHeartbeat.Store(time.Time{})
 }
 
+// forwardingSentKey is the context key for the flag set by
+// forwardingSendStatsHandler once a forwarded request has been written to the
+// forwarding connection.
+type forwardingSentKey struct{}
+
+// forwardingSendStatsHandler records on the RPC's context whether the request
+// payload was written to the forwarding connection. gRPC reports the payload as
+// sent only after the transport accepted it, so if the flag is not set the
+// active node cannot have received the request.
+type forwardingSendStatsHandler struct{}
+
+func (forwardingSendStatsHandler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (forwardingSendStatsHandler) HandleRPC(ctx context.Context, rpcStats stats.RPCStats) {
+	if out, ok := rpcStats.(*stats.OutPayload); ok && out.Client {
+		if sent, ok := ctx.Value(forwardingSentKey{}).(*atomic.Bool); ok {
+			sent.Store(true)
+		}
+	}
+}
+
+func (forwardingSendStatsHandler) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return ctx
+}
+
+func (forwardingSendStatsHandler) HandleConn(context.Context, stats.ConnStats) {}
+
 // ForwardRequest forwards a given request to the active node and returns the
 // response.
 func (c *Core) ForwardRequest(req *http.Request) (int, http.Header, []byte, error) {
@@ -483,7 +515,9 @@ func (c *Core) ForwardRequest(req *http.Request) (int, http.Header, []byte, erro
 		c.logger.Error("got nil forwarding RPC request")
 		return 0, nil, nil, fmt.Errorf("got nil forwarding RPC request")
 	}
-	resp, err := c.rpcForwardingClient.ForwardRequest(req.Context(), freq)
+	sent := &atomic.Bool{}
+	fwdCtx := context.WithValue(req.Context(), forwardingSentKey{}, sent)
+	resp, err := c.rpcForwardingClient.ForwardRequest(fwdCtx, freq)
 	if err != nil {
 		metrics.IncrCounter([]string{"ha", "rpc", "client", "forward", "errors"}, 1)
 		c.logger.Error("error during forwarded RPC request", "error", err)
@@ -491,6 +525,14 @@ func (c *Core) ForwardRequest(req *http.Request) (int, http.Header, []byte, erro
 		if errors.Is(err, StatusNotHAMember) {
 			return 0, nil, nil, fmt.Errorf("error during forwarding RPC request: %w", err)
 		}
+		if sent.Load() {
+			// The request was written to the forwarding connection, so the
+			// active node may have processed it even though no response came
+			// back. Its outcome is unknown.
+			return 0, nil, nil, ErrForwardingFailed
+		}
+		// The request was never written to the forwarding connection, so the
+		// active node cannot have processed it and redirecting is safe.
 		return 0, nil, nil, fmt.Errorf("error during forwarding RPC request")
 	}
 

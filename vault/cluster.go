@@ -40,7 +40,13 @@ const (
 )
 
 var (
-	ErrCannotForward          = errors.New("cannot forward request; no connection or address not known")
+	ErrCannotForward = errors.New("cannot forward request; no connection or address not known")
+
+	// ErrForwardingFailed is returned when a request was sent to the active
+	// node over the forwarding connection but no response came back, for
+	// example because the connection broke. The active node may already have
+	// processed the request, so its outcome is unknown.
+	ErrForwardingFailed       = errors.New("error during forwarding RPC request")
 	ErrCannotForwardLocalOnly = errors.New("cannot forward local-only request")
 )
 
