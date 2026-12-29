@@ -1,0 +1,3 @@
+```release-note:bug
+serviceregistration/kubernetes: Fix a queued label retry overwriting a newer value when a node steps down and becomes active again, which could leave `vault-active=false` on an active node.
+```
