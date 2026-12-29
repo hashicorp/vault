@@ -433,3 +433,66 @@ func TestRetryHandlerAPIConnectivityProblemsNotifications(t *testing.T) {
 		t.Fatal("expected true")
 	}
 }
+
+// A patch that fails and is queued for retry must be dropped once a newer
+// patch for the same path succeeds; otherwise the retry loop later sends
+// the stale queued value and overwrites the newer one (#32258).
+func TestRetryHandlerSuccessfulPatchDropsQueuedPatch(t *testing.T) {
+	testState, testConf, closeFunc := kubetest.Server(t)
+	defer closeFunc()
+
+	client.Scheme = testConf.ClientScheme
+	client.TokenFile = testConf.PathToTokenFile
+	client.RootCAFile = testConf.PathToRootCAFile
+	client.RetryMax = 0
+	t.Setenv(client.EnvVarKubernetesServiceHost, testConf.ServiceHost)
+	t.Setenv(client.EnvVarKubernetesServicePort, testConf.ServicePort)
+
+	logger := hclog.NewNullLogger()
+	c, err := client.New(logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := &retryHandler{
+		logger:          logger,
+		namespace:       kubetest.ExpectedNamespace,
+		podName:         kubetest.ExpectedPodName,
+		patchesToRetry:  make(map[string]*client.Patch),
+		client:          c,
+		initialStateSet: true,
+	}
+
+	activePath := pathToLabels + labelActive
+
+	// The patch setting the label false fails and is queued for retry.
+	kubetest.ReturnGatewayTimeouts.Store(true)
+	r.Notify(&client.Patch{
+		Operation: client.Replace,
+		Path:      activePath,
+		Value:     "false",
+	})
+	if len(r.patchesToRetry) != 1 {
+		t.Fatalf("expected failed patch to be queued, got %d queued patches", len(r.patchesToRetry))
+	}
+
+	// A newer patch for the same path succeeds immediately.
+	kubetest.ReturnGatewayTimeouts.Store(false)
+	r.Notify(&client.Patch{
+		Operation: client.Replace,
+		Path:      activePath,
+		Value:     "true",
+	})
+
+	// The queued stale patch must have been dropped.
+	if len(r.patchesToRetry) != 0 {
+		t.Fatalf("expected queued patch to be dropped after newer patch succeeded, got %d queued patches", len(r.patchesToRetry))
+	}
+
+	// Running the retry loop must not overwrite the newer value.
+	r.updateState()
+	val := testState.Get(activePath)["value"]
+	if val != "true" {
+		t.Fatalf("expected label to stay true, got %q", val)
+	}
+}
