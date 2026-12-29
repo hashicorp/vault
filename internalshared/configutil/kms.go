@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/hashicorp/go-kms-wrapping/wrappers/awskms/v4"
 	"github.com/hashicorp/go-kms-wrapping/wrappers/azurekeyvault/v2"
 	"github.com/hashicorp/go-kms-wrapping/wrappers/gcpckms/v2"
+	"github.com/hashicorp/go-kms-wrapping/wrappers/huaweicloudkms/v2"
 	"github.com/hashicorp/go-kms-wrapping/wrappers/ocikms/v2"
 	"github.com/hashicorp/go-kms-wrapping/wrappers/transit/v2"
 	"github.com/hashicorp/go-multierror"
@@ -224,13 +226,14 @@ func ParseKMSes(d string) ([]*KMS, error) {
 // when parsing the seal config. Seal types which do not contain such
 // configurations ought to have an empty array as the value in the map.
 var kmsSealAddressKeys = map[string][]string{
-	wrapping.WrapperTypeAliCloudKms.String():   {"domain"},
-	wrapping.WrapperTypeAwsKms.String():        {"endpoint"},
-	wrapping.WrapperTypeAzureKeyVault.String(): {"resource"},
-	wrapping.WrapperTypeGcpCkms.String():       {},
-	wrapping.WrapperTypeOciKms.String():        {"key_id", "crypto_endpoint", "management_endpoint"},
-	wrapping.WrapperTypePkcs11.String():        {},
-	wrapping.WrapperTypeTransit.String():       {"address"},
+	wrapping.WrapperTypeAliCloudKms.String():    {"domain"},
+	wrapping.WrapperTypeAwsKms.String():         {"endpoint"},
+	wrapping.WrapperTypeAzureKeyVault.String():  {"resource"},
+	wrapping.WrapperTypeGcpCkms.String():        {},
+	wrapping.WrapperTypeHuaweiCloudKms.String(): {"identity_endpoint"},
+	wrapping.WrapperTypeOciKms.String():         {"key_id", "crypto_endpoint", "management_endpoint"},
+	wrapping.WrapperTypePkcs11.String():         {},
+	wrapping.WrapperTypeTransit.String():        {"address"},
 }
 
 // normalizeKMSSealConfigAddrs takes a kms seal type, a config key, and its
@@ -303,6 +306,9 @@ func configureWrapper(configKMS *KMS, infoKeys *[]string, info *map[string]strin
 
 	case wrapping.WrapperTypeGcpCkms:
 		wrapper, kmsInfo, err = GetGCPCKMSKMSFunc(configKMS, opts...)
+
+	case wrapping.WrapperTypeHuaweiCloudKms:
+		wrapper, kmsInfo, err = GetHuaweiCloudKMSFunc(configKMS, opts...)
 
 	case wrapping.WrapperTypeOciKms:
 		if keyId, ok := configKMS.Config["key_id"]; ok {
@@ -427,6 +433,54 @@ func GetGCPCKMSKMSFunc(kms *KMS, opts ...wrapping.Option) (wrapping.Wrapper, map
 	return wrapper, info, nil
 }
 
+const envVaultHuaweiCloudKMSKeyID = "VAULT_HUAWEICLOUDKMS_SEAL_KEY_ID"
+
+// GetHuaweiCloudKMSFunc configures the Huawei Cloud auto-unseal wrapper.
+func GetHuaweiCloudKMSFunc(kms *KMS, opts ...wrapping.Option) (wrapping.Wrapper, map[string]string, error) {
+	return configureHuaweiCloudKMS(huaweicloudkms.NewWrapper(), kms, opts...)
+}
+
+func configureHuaweiCloudKMS(wrapper wrapping.Wrapper, kms *KMS, opts ...wrapping.Option) (wrapping.Wrapper, map[string]string, error) {
+	// v2.0.3 reads its own key variable even with WithDisallowEnvVars.
+	// Refuse ambiguous configurations instead of silently using a different CMK.
+	vaultID := os.Getenv(envVaultHuaweiCloudKMSKeyID)
+	wrapperID := os.Getenv(huaweicloudkms.EnvHuaweiCloudKmsWrapperKeyId)
+	if vaultID != "" && wrapperID != "" && vaultID != wrapperID {
+		return nil, nil, fmt.Errorf("conflicting key IDs in %s and %s", envVaultHuaweiCloudKMSKeyID, huaweicloudkms.EnvHuaweiCloudKmsWrapperKeyId)
+	}
+	// The wrapper also checks the raw IAM environment override before the
+	// config map. Validate the endpoint it will actually use.
+	endpoint := os.Getenv("HUAWEICLOUD_IDENTITY_ENDPOINT")
+	if endpoint == "" {
+		endpoint = kms.Config["identity_endpoint"]
+	}
+	if endpoint != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+			return nil, nil, errors.New("Huawei Cloud identity_endpoint must be an HTTPS URL without credentials, query or fragment")
+		}
+	}
+	for _, field := range []string{"kms_key_id", "region", "project", "access_key", "secret_key"} {
+		if strings.TrimSpace(kms.Config[field]) == "" {
+			return nil, nil, fmt.Errorf("missing Huawei Cloud KMS configuration field %q", field)
+		}
+	}
+	cfg, err := wrapper.SetConfig(context.Background(), append(opts, wrapping.WithDisallowEnvVars(true), wrapping.WithConfigMap(kms.Config))...)
+	if err != nil {
+		// The SDK can include the raw IAM/KMS response body in its error.
+		// Server startup logs this message, so do not forward the body.
+		return nil, nil, errors.New("failed to configure Huawei Cloud KMS: check IAM endpoint, credentials, region, project, key and permissions")
+	}
+	if cfg == nil {
+		return wrapper, nil, nil
+	}
+	return wrapper, map[string]string{
+		"HuaweiCloud KMS Region":  cfg.Metadata["region"],
+		"HuaweiCloud KMS Project": cfg.Metadata["project"],
+		"HuaweiCloud KMS KeyID":   cfg.Metadata["kms_key_id"],
+	}, nil
+}
+
 func GetOCIKMSKMSFunc(kms *KMS, opts ...wrapping.Option) (wrapping.Wrapper, map[string]string, error) {
 	wrapper := ocikms.NewWrapper()
 	wrapperInfo, err := wrapper.SetConfig(context.Background(), append(opts, wrapping.WithDisallowEnvVars(true), wrapping.WithConfigMap(kms.Config))...)
@@ -491,6 +545,12 @@ func getEnvConfig(kms *KMS) map[string]string {
 		wrapperEnvVars = AzureEnvVars
 	case wrapping.WrapperTypeGcpCkms:
 		wrapperEnvVars = GCPCKMSEnvVars
+	case wrapping.WrapperTypeHuaweiCloudKms:
+		wrapperEnvVars = HuaweiCloudKMSEnvVars
+		// The wrapper also has a key ID variable. Avoid relying on map order.
+		if id := os.Getenv(envVaultHuaweiCloudKMSKeyID); id != "" {
+			envValues["kms_key_id"] = id
+		}
 	case wrapping.WrapperTypeOciKms:
 		wrapperEnvVars = OCIKMSEnvVars
 	case wrapping.WrapperTypeTransit:
