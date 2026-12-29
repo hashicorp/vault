@@ -128,6 +128,11 @@ func (r *retryHandler) Notify(patch *client.Patch) {
 			r.logger.Warn(fmt.Sprintf("unable to update state for %s due to %s, will retry", patch.Path, err.Error()))
 		}
 		r.patchesToRetry[patch.Path] = patch
+	} else {
+		// This patch supersedes any queued retry for the same path;
+		// drop it so the retry loop cannot later overwrite this newer
+		// value with the stale queued one (#32258).
+		delete(r.patchesToRetry, patch.Path)
 	}
 }
 
