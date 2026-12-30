@@ -368,8 +368,9 @@ func handlerWithSettings(props *vault.HandlerProperties, settings handlerSetting
 		mux.Handle("/v1/", handleRequestForwarding(core, handleLogical(core, chrootNamespace)))
 		if core.UIEnabled() {
 			if uiBuiltIn {
-				mux.Handle("/ui/", http.StripPrefix("/ui/", gziphandler.GzipHandler(handleUIHeaders(core, handleUI(http.FileServer(&UIAssetWrapper{FileSystem: assetFS()}))))))
-				mux.Handle("/robots.txt", gziphandler.GzipHandler(handleUIHeaders(core, handleUI(http.FileServer(&UIAssetWrapper{FileSystem: assetFS()})))))
+				uiAssets := assetFS()
+				mux.Handle("/ui/", http.StripPrefix("/ui/", gziphandler.GzipHandler(handleUIHeaders(core, handleUI(http.FileServer(&UIAssetWrapper{FileSystem: uiAssets}), uiAssets)))))
+				mux.Handle("/robots.txt", gziphandler.GzipHandler(handleUIHeaders(core, handleUI(http.FileServer(&UIAssetWrapper{FileSystem: uiAssets}), uiAssets))))
 			} else {
 				mux.Handle("/ui/", handleUIHeaders(core, handleUIStub()))
 			}
@@ -948,16 +949,18 @@ func handleUIHeaders(core *vault.Core, h http.Handler) http.Handler {
 // cspNonceContextKey is used to store the CSP nonce in the request context
 type cspNonceContextKey struct{}
 
-func handleUI(h http.Handler) http.Handler {
+func handleUI(h http.Handler, assets http.FileSystem) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The fileserver handler strips trailing slashes and does a redirect.
 		// We don't want the redirect to happen so we preemptively trim the slash
 		// here.
 		req.URL.Path = strings.TrimSuffix(req.URL.Path, "/")
 
-		// For relevant HTML requests, wrap the response writer to inject the nonce
-		hasExtension := strings.Contains(req.URL.Path, ".")
-		if !hasExtension {
+		// Only responses that serve HTML need the nonce meta tag injected. A UI
+		// path can contain dots without being a static asset: secret names such
+		// as "appsettings.json" appear in SPA routes, and those routes fall back
+		// to index.html. Check the asset filesystem instead of the path text.
+		if isUIHTMLRoute(assets, req.URL.Path) {
 			nonce, ok := req.Context().Value(cspNonceContextKey{}).(string)
 			if ok && nonce != "" {
 				nrw := &nonceResponseWriter{
@@ -973,6 +976,40 @@ func handleUI(h http.Handler) http.Handler {
 
 		h.ServeHTTP(w, req)
 	})
+}
+
+// isUIHTMLRoute reports whether a UI request serves an HTML response that needs
+// the CSP nonce meta tag. Missing paths fall back to index.html (see
+// UIAssetWrapper), and existing HTML assets are HTML too; existing non-HTML
+// assets are served without buffering.
+func isUIHTMLRoute(assets http.FileSystem, requestPath string) bool {
+	if assets == nil {
+		return true
+	}
+	requestPath = path.Clean("/" + requestPath)
+	if requestPath == "/" {
+		return true
+	}
+
+	file, err := assets.Open(requestPath)
+	if err != nil {
+		return true
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	info, err := file.Stat()
+	if err != nil || info.IsDir() {
+		return true
+	}
+
+	switch strings.ToLower(path.Ext(requestPath)) {
+	case ".html", ".htm":
+		return true
+	default:
+		return false
+	}
 }
 
 // nonceResponseWriter wraps http.ResponseWriter to inject CSP nonce into HTML
