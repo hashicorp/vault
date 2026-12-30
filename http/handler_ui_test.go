@@ -15,7 +15,7 @@ import (
 func TestHandleUIInjectsNonceForHTMLRoutes(t *testing.T) {
 	assets := http.FS(fstest.MapFS{
 		"index.html":     {Data: []byte("<html><head><title>Vault</title></head><body>app</body></html>")},
-		"assets/app.js":  {Data: []byte("console.log('app')")},
+		"assets/app.js":  {Data: []byte("console.log('<head>')")},
 		"docs/help.html": {Data: []byte("<html><head></head><body>help</body></html>")},
 		"robots.txt":     {Data: []byte("User-agent: *\n")},
 	})
@@ -56,7 +56,14 @@ func TestHandleUIInjectsNonceForHTMLRoutes(t *testing.T) {
 			handler:     ui,
 			path:        "/ui/assets/app.js",
 			wantNonce:   false,
-			wantContent: "console.log('app')",
+			wantContent: "console.log('<head>')",
+		},
+		{
+			name:        "missing static asset falls back to index",
+			handler:     ui,
+			path:        "/ui/assets/old-hash.js",
+			wantNonce:   true,
+			wantContent: "Vault",
 		},
 		{
 			name:        "static HTML asset",

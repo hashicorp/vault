@@ -979,9 +979,10 @@ func handleUI(h http.Handler, assets http.FileSystem) http.Handler {
 }
 
 // isUIHTMLRoute reports whether a UI request serves an HTML response that needs
-// the CSP nonce meta tag. Missing paths fall back to index.html (see
-// UIAssetWrapper), and existing HTML assets are HTML too; existing non-HTML
-// assets are served without buffering.
+// the CSP nonce meta tag. It resolves the path through UIAssetWrapper, so a
+// missing path is classified by the file the FileServer will actually serve
+// (index.html) rather than by the request path. Existing HTML assets are HTML
+// too; existing non-HTML assets are served without buffering.
 func isUIHTMLRoute(assets http.FileSystem, requestPath string) bool {
 	if assets == nil {
 		return true
@@ -991,7 +992,7 @@ func isUIHTMLRoute(assets http.FileSystem, requestPath string) bool {
 		return true
 	}
 
-	file, err := assets.Open(requestPath)
+	file, err := (&UIAssetWrapper{FileSystem: assets}).Open(requestPath)
 	if err != nil {
 		return true
 	}
@@ -1004,7 +1005,7 @@ func isUIHTMLRoute(assets http.FileSystem, requestPath string) bool {
 		return true
 	}
 
-	switch strings.ToLower(path.Ext(requestPath)) {
+	switch strings.ToLower(path.Ext(info.Name())) {
 	case ".html", ".htm":
 		return true
 	default:
