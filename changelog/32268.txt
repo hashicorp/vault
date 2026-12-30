@@ -1,0 +1,3 @@
+```release-note:bug
+http: inject the CSP nonce meta tag on UI routes whose paths contain dots, such as KV secrets named appsettings.json
+```
