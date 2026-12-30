@@ -817,16 +817,23 @@ func (b *RaftBackend) startFollowerHeartbeatTracker() {
 // StopAutopilot stops a running autopilot instance. This should only be called
 // on the active node.
 func (b *RaftBackend) StopAutopilot() {
-	b.l.Lock()
-	defer b.l.Unlock()
+	b.autopilotLifecycleMu.Lock()
+	defer b.autopilotLifecycleMu.Unlock()
 
+	b.l.Lock()
 	if b.autopilot == nil {
+		b.l.Unlock()
 		return
 	}
-	stopCh := b.autopilot.Stop()
-	<-stopCh
+	autopilot := b.autopilot
 	b.autopilot = nil
 	b.followerHeartbeatTicker.Stop()
+	b.l.Unlock()
+
+	// Wait for the autopilot workers outside b.l: they call delegate methods
+	// such as AutopilotConfig that take b.l.RLock while shutting down. Holding
+	// b.l while waiting deadlocks if a worker is in the middle of a round.
+	<-autopilot.Stop()
 }
 
 // AutopilotState represents the health information retrieved from autopilot.
@@ -1032,6 +1039,9 @@ type AutopilotSetupOptions struct {
 // SetupAutopilot gathers information required to configure autopilot and starts
 // it. If autopilot is disabled, this function does nothing.
 func (b *RaftBackend) SetupAutopilot(ctx context.Context, opts *AutopilotSetupOptions) {
+	b.autopilotLifecycleMu.Lock()
+	defer b.autopilotLifecycleMu.Unlock()
+
 	b.l.Lock()
 	if opts.Disable || os.Getenv("VAULT_RAFT_AUTOPILOT_DISABLE") != "" {
 		b.disableAutopilot = true
@@ -1065,13 +1075,14 @@ func (b *RaftBackend) SetupAutopilot(ctx context.Context, opts *AutopilotSetupOp
 		infoArgs = append(infoArgs, []interface{}{"update_interval", b.autopilotUpdateInterval}...)
 	}
 	delegate := NewDelegate(b, opts.PersistedStates, opts.SavePersistedStates)
-	b.autopilot = autopilot.New(b.raft, delegate, options...)
+	ap := autopilot.New(b.raft, delegate, options...)
+	b.autopilot = ap
 	b.followerStates = opts.FollowerStates
 	b.followerHeartbeatTicker = time.NewTicker(1 * time.Second)
 	b.l.Unlock()
 
 	b.logger.Info("starting autopilot", infoArgs...)
-	b.autopilot.Start(ctx)
+	ap.Start(ctx)
 
 	go b.startFollowerHeartbeatTracker()
 }

@@ -114,6 +114,10 @@ type RaftBackend struct {
 	logger log.Logger
 	conf   map[string]string
 	l      sync.RWMutex
+	// autopilotLifecycleMu serializes autopilot start and stop. It is acquired
+	// before l, and is not held while waiting for autopilot workers, which may
+	// need l to finish.
+	autopilotLifecycleMu sync.Mutex
 
 	// fsm is the state store for vault's data
 	fsm *FSM
