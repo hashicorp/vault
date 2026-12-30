@@ -77,11 +77,17 @@ func TestRaftBackend_StopAutopilotReleasesLockWhileWaiting(t *testing.T) {
 	)
 	ap.DisableReconciliation()
 
+	ticker := time.NewTicker(time.Hour)
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
 	b := &RaftBackend{
 		autopilot:               ap,
-		followerHeartbeatTicker: time.NewTicker(time.Hour),
+		followerHeartbeatTicker: ticker,
+		followerHeartbeatStopCh: stopCh,
+		followerHeartbeatDoneCh: doneCh,
 	}
 	ap.Start(context.Background())
+	go b.startFollowerHeartbeatTracker(ticker.C, stopCh, doneCh)
 
 	select {
 	case <-delegate.started:
@@ -127,11 +133,19 @@ func TestRaftBackend_StopAutopilotReleasesLockWhileWaiting(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("StopAutopilot did not return after the autopilot round finished")
 	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Error("StopAutopilot did not stop the follower heartbeat tracker")
+	}
 
 	b.l.RLock()
 	defer b.l.RUnlock()
 	if b.autopilot != nil {
 		t.Error("StopAutopilot did not clear the autopilot instance")
+	}
+	if b.followerHeartbeatTicker != nil || b.followerHeartbeatStopCh != nil || b.followerHeartbeatDoneCh != nil {
+		t.Error("StopAutopilot did not clear the follower heartbeat tracker state")
 	}
 }
 

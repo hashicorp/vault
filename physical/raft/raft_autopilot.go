@@ -781,10 +781,8 @@ func (b *RaftBackend) AutopilotDisabled() bool {
 	return disabled
 }
 
-func (b *RaftBackend) startFollowerHeartbeatTracker() {
-	b.l.RLock()
-	tickerCh := b.followerHeartbeatTicker.C
-	b.l.RUnlock()
+func (b *RaftBackend) startFollowerHeartbeatTracker(tickerCh <-chan time.Time, stopCh <-chan struct{}, doneCh chan<- struct{}) {
+	defer close(doneCh)
 
 	followerGauge := func(peerID string, suffix string, value float32) {
 		labels := []metrics.Label{
@@ -795,7 +793,13 @@ func (b *RaftBackend) startFollowerHeartbeatTracker() {
 		}
 		metrics.SetGaugeWithLabels([]string{"raft_storage", "follower", suffix}, value, labels)
 	}
-	for range tickerCh {
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-tickerCh:
+		}
+
 		b.l.RLock()
 		if b.raft == nil {
 			// We could be racing with teardown, which will stop the ticker
@@ -839,13 +843,29 @@ func (b *RaftBackend) StopAutopilot() {
 	}
 	autopilot := b.autopilot
 	b.autopilot = nil
-	b.followerHeartbeatTicker.Stop()
+	if b.followerHeartbeatTicker != nil {
+		b.followerHeartbeatTicker.Stop()
+		b.followerHeartbeatTicker = nil
+	}
+	stopCh := b.followerHeartbeatStopCh
+	doneCh := b.followerHeartbeatDoneCh
+	b.followerHeartbeatStopCh = nil
+	b.followerHeartbeatDoneCh = nil
+	if stopCh != nil {
+		close(stopCh)
+	}
 	b.l.Unlock()
 
 	// Wait for the autopilot workers outside b.l: they call delegate methods
 	// such as AutopilotConfig that take b.l.RLock while shutting down. Holding
 	// b.l while waiting deadlocks if a worker is in the middle of a round.
 	<-autopilot.Stop()
+
+	// StopAutopilot closes stopCh above; wait for the heartbeat tracker to
+	// acknowledge it so repeated start/stop cycles cannot leak goroutines.
+	if doneCh != nil {
+		<-doneCh
+	}
 }
 
 // AutopilotState represents the health information retrieved from autopilot.
@@ -1090,11 +1110,22 @@ func (b *RaftBackend) SetupAutopilot(ctx context.Context, opts *AutopilotSetupOp
 	ap := autopilot.New(b.raft, delegate, options...)
 	b.autopilot = ap
 	b.followerStates = opts.FollowerStates
-	b.followerHeartbeatTicker = time.NewTicker(1 * time.Second)
+	if b.followerHeartbeatStopCh != nil {
+		close(b.followerHeartbeatStopCh)
+	}
+	if b.followerHeartbeatTicker != nil {
+		b.followerHeartbeatTicker.Stop()
+	}
+	ticker := time.NewTicker(1 * time.Second)
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	b.followerHeartbeatTicker = ticker
+	b.followerHeartbeatStopCh = stopCh
+	b.followerHeartbeatDoneCh = doneCh
 	b.l.Unlock()
 
 	b.logger.Info("starting autopilot", infoArgs...)
 	ap.Start(ctx)
 
-	go b.startFollowerHeartbeatTracker()
+	go b.startFollowerHeartbeatTracker(ticker.C, stopCh, doneCh)
 }

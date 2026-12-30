@@ -220,8 +220,12 @@ type RaftBackend struct {
 	followerStates *FollowerStates
 
 	// followerHeartbeatTicker is used to compute dead servers using follower
-	// state heartbeats.
+	// state heartbeats. followerHeartbeatStopCh is closed by StopAutopilot to
+	// stop the tracker goroutine; followerHeartbeatDoneCh is closed by the
+	// tracker when it exits.
 	followerHeartbeatTicker *time.Ticker
+	followerHeartbeatStopCh chan struct{}
+	followerHeartbeatDoneCh chan struct{}
 
 	// disableAutopilot if set will not put autopilot implementation to use. The
 	// fallback will be to interact with the raft instance directly. This can only
@@ -643,7 +647,6 @@ func NewRaftBackend(conf map[string]string, logger log.Logger) (physical.Backend
 		maxMountAndNamespaceEntrySize: backendConfig.MaxMountAndNamespaceTableEntrySize,
 		maxBatchEntries:               backendConfig.MaxBatchEntries,
 		maxBatchSize:                  backendConfig.MaxBatchSize,
-		followerHeartbeatTicker:       time.NewTicker(time.Second),
 		autopilotReconcileInterval:    backendConfig.AutopilotReconcileInterval,
 		autopilotUpdateInterval:       backendConfig.AutopilotUpdateInterval,
 		redundancyZone:                backendConfig.AutopilotRedundancyZone,
