@@ -22,23 +22,24 @@ export default class AuthRoute extends Route {
   @service flashMessages;
   @service namespace;
   @service router;
-  @service store;
   @service version;
 
   beforeModel() {
     if (this.auth.currentToken) {
       return this.router.replaceWith(REDIRECT);
     }
+    // no usable token, so any stored session for this cluster is stale and would shadow the new login
+    this.auth.clearClusterSessions();
     return this.version.fetchFeatures();
   }
 
   async model(params) {
-    const clusterModel = this.modelFor('vault.cluster');
+    const cluster = this.modelFor('vault.cluster');
     const wrapped_token = params?.wrapped_token;
     if (wrapped_token) {
       // log user in directly (i.e. no form interaction) via URL query param
-      const authResponse = await this.unwrapToken(wrapped_token, clusterModel.id);
-      return { clusterModel, unwrapResponse: authResponse };
+      const authResponse = await this.unwrapToken(wrapped_token, cluster.id);
+      return { cluster, unwrapResponse: authResponse };
     }
 
     const loginSettings = this.version.isEnterprise ? await this.fetchLoginSettings() : null;
@@ -46,7 +47,7 @@ export default class AuthRoute extends Route {
     const authMount = params?.authMount;
 
     return {
-      clusterModel,
+      cluster,
       visibleAuthMounts,
       directLinkData: this.getDirectLinkData(authMount, visibleAuthMounts),
       loginSettings,
@@ -91,12 +92,7 @@ export default class AuthRoute extends Route {
 
   async fetchLoginSettings() {
     try {
-      const adapter = this.store.adapterFor('application');
-      const response = await adapter.ajax(
-        '/v1/sys/internal/ui/default-auth-methods',
-        'GET',
-        this.api.buildHeaders({ token: '' })
-      );
+      const response = await this.api.sys.uiLoginDefaultAuthMethodsRead(this.api.buildHeaders({ token: '' }));
 
       if (response?.data) {
         const { default_auth_type, backup_auth_types } = response.data;

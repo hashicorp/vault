@@ -381,8 +381,11 @@ func GenerateCreationBundle(b logical.SystemView, role *RoleEntry, entityInfo En
 	if _, present := cb.IsUserIdInSchema(); present {
 		rawUserIDs := cb.GetUserIds()
 
-		// Only take UserIDs from CSR if one was not supplied via API.
-		if len(rawUserIDs) == 0 && csr != nil {
+		// Only take UserIDs from the CSR if none were supplied via the API and the
+		// role explicitly opts in by listing the userID OID in csr_extra_names_oids.
+		// Without the opt-in, a userID buried in the CSR subject would be invisible
+		// to Sentinel policies and the audit log on request, creating an audit gap.
+		if len(rawUserIDs) == 0 && csr != nil && role.CsrExtraNamesOIDsContains(certutil.SubjectPilotUserIDAttributeOID) {
 			for _, attr := range csr.Subject.Names {
 				if attr.Type.Equal(certutil.SubjectPilotUserIDAttributeOID) {
 					switch aValue := attr.Value.(type) {
@@ -412,6 +415,56 @@ func GenerateCreationBundle(b logical.SystemView, role *RoleEntry, entityInfo En
 		}
 	}
 
+	// Carry non-standard subject OIDs from the CSR through to the issued
+	// certificate for any OID listed in role.CsrExtraNamesOIDs. This applies
+	// to all signing paths. For the userID OID, role validation is enforced;
+	// values already added by the IsUserIdInSchema block above are skipped to
+	// avoid duplicates.
+	if csr != nil && len(role.CsrExtraNamesOIDs) > 0 {
+		// Build a set of "oid:value" keys for entries already present in
+		// subject.ExtraNames to avoid double-adding what the userID block
+		// above already inserted.
+		already := make(map[string]bool)
+		for _, e := range subject.ExtraNames {
+			if s, ok := e.Value.(string); ok {
+				already[e.Type.String()+":"+s] = true
+			}
+		}
+
+		for _, oidStr := range role.CsrExtraNamesOIDs {
+			oid, err := x509.ParseOID(oidStr)
+			if err != nil {
+				return nil, nil, errutil.UserError{Err: fmt.Sprintf("invalid OID %q in csr_extra_names_oids: %v", oidStr, err)}
+			}
+			for _, attr := range csr.Subject.Names {
+				if !oid.EqualASN1OID(attr.Type) {
+					continue
+				}
+				var strVal string
+				switch v := attr.Value.(type) {
+				case string:
+					strVal = v
+				case []byte:
+					strVal = string(v)
+				default:
+					return nil, nil, errutil.UserError{Err: fmt.Sprintf("unknown type for OID %s attribute in CSR subject", oidStr)}
+				}
+				if already[oid.String()+":"+strVal] {
+					continue
+				}
+				if oid.EqualASN1OID(certutil.SubjectPilotUserIDAttributeOID) {
+					if !ValidateUserId(role, strVal) {
+						return nil, nil, errutil.UserError{Err: fmt.Sprintf("user_id %v is not allowed by this role", strVal)}
+					}
+				}
+				subject.ExtraNames = append(subject.ExtraNames, pkix.AttributeTypeAndValue{
+					Type:  attr.Type,
+					Value: strVal,
+				})
+			}
+		}
+	}
+
 	creation := &certutil.CreationBundle{
 		Params: &certutil.CreationParameters{
 			Subject:                       subject,
@@ -434,6 +487,7 @@ func GenerateCreationBundle(b logical.SystemView, role *RoleEntry, entityInfo En
 			ForceAppendCaChain:            caSign != nil,
 			SKID:                          skid,
 			IgnoreCSRSignature:            cb.IgnoreCSRSignature(),
+			ParameterSet:                  role.ParameterSet,
 		},
 		SigningBundle: caSign,
 		CSR:           csr,
@@ -990,10 +1044,12 @@ func GetCertificateNotAfter(b logical.SystemView, role *RoleEntry, input CertNot
 
 	ttl := time.Duration(input.GetTTL()) * time.Second
 	notAfterAlt := role.NotAfter
+	notAfterFromRequest := false
 	if notAfterAlt == "" {
 		notAfterAltRaw, ok := input.GetOptionalNotAfter()
 		if ok {
 			notAfterAlt = notAfterAltRaw.(string)
+			notAfterFromRequest = true
 		}
 	}
 	if ttl > 0 && notAfterAlt != "" {
@@ -1025,8 +1081,16 @@ func GetCertificateNotAfter(b logical.SystemView, role *RoleEntry, input CertNot
 			return notAfter, warnings, errutil.UserError{Err: err.Error()}
 		}
 
+		// A not_after supplied in the request is capped by maxTTL, which falls back
+		// to the mount's max lease TTL when the role has no max_ttl, so callers
+		// cannot outlive the mount maximum. This applies only to stored roles (which
+		// have a name); CA generation and sign-verbatim use unnamed roles and are
+		// intentionally left uncapped. A not_after configured on the role itself is
+		// admin-controlled and is only capped when the role also sets max_ttl, which
+		// keeps long-lived device certificates working.
 		requestedTTL := time.Until(notAfter)
-		if role.MaxTTL > 0 && requestedTTL > maxTTL {
+		enforceMaxTTL := role.MaxTTL > 0 || (notAfterFromRequest && role.Name != "")
+		if enforceMaxTTL && requestedTTL > maxTTL {
 			warnings = append(warnings, fmt.Sprintf("not_after %q results in a lifetime %q which is longer than permitted maxTTL %q, so maxTTL is being used", notAfterAlt, requestedTTL, maxTTL))
 			notAfter = time.Now().Add(maxTTL)
 		}

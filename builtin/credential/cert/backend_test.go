@@ -8,7 +8,9 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -961,6 +963,29 @@ func TestBackend_RegisteredNonCA_CRL(t *testing.T) {
 		certhelpers.IsCA(true),
 		certhelpers.SelfSign(),
 	)
+
+	testRegisteredNonCA_CRL(t, b, storage, leafCert)
+}
+
+func TestBackend_RegisteredNonCA_CRL_MLDSA(t *testing.T) {
+	config := logical.TestBackendConfig()
+	storage := &logical.InmemStorage{}
+	config.StorageView = storage
+
+	b, err := Factory(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Generate a self-signed certificate that can sign CRLs (needs to be a CA for CRL signing)
+	selfSigned := newMLDSATestCert(t, mldsa.MLDSA65(), "cert.example.com", true, nil)
+
+	testRegisteredNonCA_CRL(t, b, storage, selfSigned)
+}
+
+func testRegisteredNonCA_CRL(t *testing.T, b logical.Backend, storage logical.Storage, leafCert certhelpers.Certificate) {
+	t.Helper()
+
 	leafCertPEM := strings.TrimSpace(string(leafCert.Pem))
 
 	// Register the Non-CA certificate of the client key pair
@@ -1015,7 +1040,7 @@ func TestBackend_RegisteredNonCA_CRL(t *testing.T) {
 				RevocationTime: time.Now(),
 			},
 		},
-	}, leafCert.Template, leafCert.PrivKey.PrivKey)
+	}, leafCert.Template, leafCert.TLSCert.PrivateKey.(crypto.Signer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1327,15 +1352,20 @@ func TestBackend_CertWrites(t *testing.T) {
 	}
 	ca3PEM := pem.EncodeToMemory(ca3PEMBlock)
 
+	mldsaCA := newMLDSATestCert(t, mldsa.MLDSA44(), "test-ca", true, nil)
+	mldsaLeaf := newMLDSATestCert(t, mldsa.MLDSA65(), "test-client", false, &mldsaCA)
+
 	tc := logicaltest.TestCase{
 		CredentialBackend: testFactory(t),
 		Steps: []logicaltest.TestStep{
 			testAccStepCert(t, "aaa", ca1Cert.Pem, "foo", allowed{}, false),
 			testAccStepCert(t, "bbb", ca2Cert.Pem, "foo", allowed{}, false),
 			testAccStepCert(t, "ccc", ca3PEM, "foo", allowed{}, true),
+			testAccStepCert(t, "ddd", mldsaCA.Pem, "foo", allowed{}, false),
+			testAccStepCert(t, "eee", mldsaLeaf.Pem, "foo", allowed{}, false),
 		},
 	}
-	tc.Steps = append(tc.Steps, testAccStepListCerts(t, []string{"aaa", "bbb"})...)
+	tc.Steps = append(tc.Steps, testAccStepListCerts(t, []string{"aaa", "bbb", "ddd", "eee"})...)
 	logicaltest.Test(t, tc)
 }
 
@@ -1384,6 +1414,44 @@ func TestBackend_basic_CA(t *testing.T) {
 			testAccStepLoginInvalid(t, connState),
 		},
 	})
+}
+
+func TestBackend_MLDSA_basic_CA(t *testing.T) {
+	t.Parallel()
+
+	for name, params := range mldsaTestParameters {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ca := newMLDSATestCert(t, params, "test-ca", true, nil)
+			clientCert := newMLDSATestCert(t, params, "test-client", false, &ca)
+
+			rootCAs := x509.NewCertPool()
+			require.True(t, rootCAs.AppendCertsFromPEM(ca.Pem))
+
+			connState, err := testConnStateWithCert(clientCert.TLSCert, rootCAs)
+			require.NoError(t, err)
+
+			logicaltest.Test(t, logicaltest.TestCase{
+				CredentialBackend: testFactory(t),
+				Steps: []logicaltest.TestStep{
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{}, false),
+					testAccStepLogin(t, connState),
+					testAccStepCertLease(t, "web", ca.Pem, "foo"),
+					testAccStepCertTTL(t, "web", ca.Pem, "foo"),
+					testAccStepLogin(t, connState),
+					testAccStepCertMaxTTL(t, "web", ca.Pem, "foo"),
+					testAccStepLogin(t, connState),
+					testAccStepCertNoLease(t, "web", ca.Pem, "foo"),
+					testAccStepLoginDefaultLease(t, connState),
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{names: "*.example.com"}, false),
+					testAccStepLogin(t, connState),
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{names: "*.invalid.com"}, false),
+					testAccStepLoginInvalid(t, connState),
+				},
+			})
+		})
+	}
 }
 
 // Test CRL behavior
@@ -1529,6 +1597,40 @@ func TestBackend_Basic_CRLs(t *testing.T) {
 	})
 }
 
+func TestBackend_MLDSA_Basic_CRLs(t *testing.T) {
+	t.Parallel()
+
+	for name, params := range mldsaTestParameters {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ca := newMLDSATestCert(t, params, "test-ca", true, nil)
+			clientCert := newMLDSATestCert(t, params, "test-client", false, &ca)
+
+			rootCAs := x509.NewCertPool()
+			require.True(t, rootCAs.AppendCertsFromPEM(ca.Pem))
+
+			connState, err := testConnStateWithCert(clientCert.TLSCert, rootCAs)
+			require.NoError(t, err)
+
+			crlPEM := newMLDSATestCRL(t, ca, true, clientCert.Template.SerialNumber)
+
+			logicaltest.Test(t, logicaltest.TestCase{
+				CredentialBackend: testFactory(t),
+				Steps: []logicaltest.TestStep{
+					testAccStepCertNoLease(t, "web", ca.Pem, "foo"),
+					testAccStepLoginDefaultLease(t, connState),
+					testAccStepAddCRL(t, crlPEM, connState),
+					testAccStepReadCRLWithSerial(t, connState, clientCert.Template.SerialNumber.String()),
+					testAccStepLoginInvalid(t, connState),
+					testAccStepDeleteCRL(t, connState),
+					testAccStepLoginDefaultLease(t, connState),
+				},
+			})
+		})
+	}
+}
+
 // Test a self-signed client (root CA) that is trusted
 func TestBackend_basic_singleCert(t *testing.T) {
 	// Generate self-signed CA certificate that will also be used as client cert
@@ -1562,6 +1664,38 @@ func TestBackend_basic_singleCert(t *testing.T) {
 			testAccStepLoginInvalid(t, connState),
 		},
 	})
+}
+
+func TestBackend_MLDSA_basic_singleCert(t *testing.T) {
+	t.Parallel()
+
+	for name, params := range mldsaTestParameters {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ca := newMLDSATestCert(t, params, "example.com", true, nil)
+
+			rootCAs := x509.NewCertPool()
+			require.True(t, rootCAs.AppendCertsFromPEM(ca.Pem))
+
+			connState, err := testConnStateWithCert(ca.TLSCert, rootCAs)
+			require.NoError(t, err)
+
+			logicaltest.Test(t, logicaltest.TestCase{
+				CredentialBackend: testFactory(t),
+				Steps: []logicaltest.TestStep{
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{}, false),
+					testAccStepLogin(t, connState),
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{names: "example.com"}, false),
+					testAccStepLogin(t, connState),
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{names: "invalid"}, false),
+					testAccStepLoginInvalid(t, connState),
+					testAccStepCert(t, "web", ca.Pem, "foo", allowed{ext: "1.2.3.4:invalid"}, false),
+					testAccStepLoginInvalid(t, connState),
+				},
+			})
+		})
+	}
 }
 
 func TestBackend_common_name_singleCert(t *testing.T) {
@@ -3485,6 +3619,281 @@ func TestOCSPFailOpenWithGoodResponse(t *testing.T) {
 	}
 }
 
+// TestCertLogin_UnnamedLoginUsesMatchedRoleOCSPConfig verifies that a login without a role applies the OCSP settings of the
+// role the certificate matches, so login implicitly name that role.
+// Each case configures the matched role "alpha" and an unrelated role "beta" whose CA does not match the client certificate.
+// beta sorts after alpha, so it loads last and overwrite alpha when merging OCSP settings.
+func TestCertLogin_UnnamedLoginUsesMatchedRoleOCSPConfig(t *testing.T) {
+	t.Parallel()
+
+	const unreachableOCSP = "http://127.0.0.1:1"
+
+	alphaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	alphaCaTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(mathrand.Int63()),
+		Subject:               pkix.Name{CommonName: "alpha-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	alphaCaBytes, err := x509.CreateCertificate(rand.Reader, alphaCaTemplate, alphaCaTemplate, &alphaKey.PublicKey, alphaKey)
+	require.NoError(t, err)
+	alphaCa, err := x509.ParseCertificate(alphaCaBytes)
+	require.NoError(t, err)
+	alphaCaPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: alphaCaBytes})
+
+	betaCa, _ := createCa(t)
+	betaCaPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: betaCa.Raw})
+
+	// Issue a delegated responder using Alpha's CA, only trusted when listed in ocsp_ca_certificates
+	delegatedKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	delegatedCertBytes, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(mathrand.Int63()),
+		Subject:      pkix.Name{CommonName: "alpha-ocsp-responder"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+	}, alphaCa, &delegatedKey.PublicKey, alphaKey)
+	require.NoError(t, err)
+	delegatedCert, err := x509.ParseCertificate(delegatedCertBytes)
+	require.NoError(t, err)
+	delegatedCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: delegatedCertBytes})
+
+	leafSerial := big.NewInt(mathrand.Int63())
+	// Helper function to create OCSP responses and serve over HTTP using an httptest server
+	newResponder := func(responderCert *x509.Certificate, responderKey crypto.Signer, thisUpdate, nextUpdate time.Time) string {
+		resp, err := ocsp.CreateResponse(alphaCa, responderCert, ocsp.Response{
+			Status:       ocsp.Good,
+			SerialNumber: leafSerial,
+			ThisUpdate:   thisUpdate,
+			NextUpdate:   nextUpdate,
+		}, responderKey)
+		require.NoError(t, err)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(resp)
+		}))
+		t.Cleanup(ts.Close)
+		return ts.URL
+	}
+	now := time.Now()
+
+	// Signed directly by alphaCa
+	goodOCSP := newResponder(alphaCa, alphaKey, now.Add(-time.Minute), now.Add(time.Hour))
+
+	// Leaving out nextUpdate so stale OCSP response will get rejected based on ocsp_this_update_max_age alone
+	staleOCSP := newResponder(alphaCa, alphaKey, now.Add(-72*time.Hour), time.Time{})
+	// Signed by a separate delegated CA, only trust if configured in ocsp_ca_certificates
+	delegatedOCSP := newResponder(delegatedCert, delegatedKey, now.Add(-time.Minute), now.Add(time.Hour))
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafCertBytes, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: leafSerial,
+		Subject:      pkix.Name{CommonName: "cert.example.com"},
+		DNSNames:     []string{"cert.example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		// testConnStateWithCert also serves this certificate as the TLS server.
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		OCSPServer:  []string{goodOCSP},
+	}, alphaCa, &leafKey.PublicKey, alphaKey)
+	require.NoError(t, err)
+	leafCert, err := x509.ParseCertificate(leafCertBytes)
+	require.NoError(t, err)
+
+	rootCAs := x509.NewCertPool()
+	rootCAs.AddCert(alphaCa)
+	connState, err := testConnStateWithCert(tls.Certificate{
+		Certificate: [][]byte{leafCertBytes},
+		PrivateKey:  leafKey,
+		Leaf:        leafCert,
+	}, rootCAs)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name            string
+		alphaRoleConfig map[string]interface{}
+		betaRoleConfig  map[string]interface{}
+		loginSuccess    bool
+	}{
+		{
+			name:            "fail-closed role should not be treated as fail-open",
+			alphaRoleConfig: map[string]interface{}{"ocsp_fail_open": false, "ocsp_servers_override": []string{unreachableOCSP}},
+			betaRoleConfig:  map[string]interface{}{"ocsp_fail_open": true},
+		},
+		{
+			name:            "fail-open role should not be treated as fail-closed",
+			alphaRoleConfig: map[string]interface{}{"ocsp_fail_open": true, "ocsp_servers_override": []string{unreachableOCSP}},
+			betaRoleConfig:  map[string]interface{}{"ocsp_fail_open": false},
+			loginSuccess:    true,
+		},
+		{
+			name:            "another role's servers override should not replace the AIA responder",
+			alphaRoleConfig: map[string]interface{}{},
+			betaRoleConfig:  map[string]interface{}{"ocsp_servers_override": []string{unreachableOCSP}},
+			loginSuccess:    true,
+		},
+		{
+			name:            "this update max age should not be dropped by another role",
+			alphaRoleConfig: map[string]interface{}{"ocsp_servers_override": []string{staleOCSP}, "ocsp_this_update_max_age": "1h"},
+			betaRoleConfig:  map[string]interface{}{"ocsp_this_update_max_age": 0},
+		},
+		{
+			name:            "ocsp ca certificates should not be replaced by another role",
+			alphaRoleConfig: map[string]interface{}{"ocsp_servers_override": []string{delegatedOCSP}, "ocsp_ca_certificates": string(delegatedCertPEM)},
+			betaRoleConfig:  map[string]interface{}{"ocsp_ca_certificates": string(betaCaPEM)},
+			loginSuccess:    true,
+		},
+		{
+			name:            "query all servers should not be enabled by another role",
+			alphaRoleConfig: map[string]interface{}{"ocsp_servers_override": []string{goodOCSP, unreachableOCSP}, "ocsp_query_all_servers": false},
+			betaRoleConfig:  map[string]interface{}{"ocsp_query_all_servers": true},
+			loginSuccess:    true,
+		},
+	}
+
+	withOCSPDefaults := func(params map[string]interface{}) map[string]interface{} {
+		merged := map[string]interface{}{"ocsp_enabled": true, "ocsp_max_retries": 0}
+		for k, v := range params {
+			merged[k] = v
+		}
+		return merged
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, loginName := range []string{"alpha", "beta", ""} {
+				t.Run(fmt.Sprintf("name=%q", loginName), func(t *testing.T) {
+					t.Parallel()
+
+					loginStep := testAccStepLoginWithNameInvalid(t, connState, loginName)
+					if loginName != "beta" && tc.loginSuccess {
+						loginStep = testAccStepLoginWithName(t, connState, loginName)
+					}
+
+					// A fresh backend per login to isolated OCSP response cache from interfering with other logins
+					logicaltest.Test(t, logicaltest.TestCase{
+						CredentialBackend: testFactory(t),
+						Steps: []logicaltest.TestStep{
+							testAccStepCertWithExtraParams(t, "alpha", alphaCaPEM, "foo",
+								allowed{names: "cert.example.com"}, false, withOCSPDefaults(tc.alphaRoleConfig)),
+							testAccStepCertWithExtraParams(t, "beta", betaCaPEM, "foo",
+								allowed{names: "cert.example.com"}, false, withOCSPDefaults(tc.betaRoleConfig)),
+							loginStep,
+						},
+					})
+				})
+			}
+		})
+	}
+}
+
+// TestCertLogin_UnnamedLoginOCSPConfigCache checks that role caching, cache bypass (role_cache_size=-1), and cache clearing on role writes keep each
+// role's own OCSP settings.
+func TestCertLogin_UnnamedLoginOCSPConfigCache(t *testing.T) {
+	t.Parallel()
+
+	alphaCA, alphaLeaf, alphaCaPEM := createCertAndKey(t)
+	_, _, betaCaPEM := createCertAndKey(t)
+
+	rootCAs := x509.NewCertPool()
+	rootCAs.AddCert(alphaCA.Leaf)
+	connState, err := testConnStateWithCert(alphaLeaf, rootCAs)
+	require.NoError(t, err, "failed to prepare client certificate connection state")
+
+	alphaRoleFailClosed := map[string]interface{}{
+		"ocsp_enabled":          true,
+		"ocsp_fail_open":        false,
+		"ocsp_servers_override": []string{"http://127.0.0.1:1"},
+		"ocsp_max_retries":      0,
+	}
+	betaRoleFailOpen := map[string]interface{}{
+		"ocsp_enabled":     true,
+		"ocsp_fail_open":   true,
+		"ocsp_max_retries": 0,
+	}
+
+	t.Run("cache hit uses matched role config", func(t *testing.T) {
+		t.Parallel()
+
+		logicaltest.Test(t, logicaltest.TestCase{
+			CredentialBackend: testFactory(t),
+			Steps: []logicaltest.TestStep{
+				testAccStepCertWithExtraParams(t, "alpha", alphaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, alphaRoleFailClosed),
+				testAccStepCertWithExtraParams(t, "beta", betaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, betaRoleFailOpen),
+				// First unnamed login fills the cache; second reads from it.
+				testAccStepLoginInvalid(t, connState),
+				testAccStepLoginInvalid(t, connState),
+			},
+		})
+	})
+
+	t.Run("disabled cache uses matched role config", func(t *testing.T) {
+		t.Parallel()
+
+		logicaltest.Test(t, logicaltest.TestCase{
+			CredentialBackend: testFactory(t),
+			Steps: []logicaltest.TestStep{
+				testAccStepSetRoleCacheSize(t, -1),
+				testAccStepCertWithExtraParams(t, "alpha", alphaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, alphaRoleFailClosed),
+				testAccStepCertWithExtraParams(t, "beta", betaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, betaRoleFailOpen),
+				testAccStepLoginWithNameInvalid(t, connState, "alpha"),
+				testAccStepLoginInvalid(t, connState),
+				testAccStepLoginInvalid(t, connState),
+			},
+		})
+	})
+
+	t.Run("writing a new role clears cache without leaking config", func(t *testing.T) {
+		t.Parallel()
+
+		logicaltest.Test(t, logicaltest.TestCase{
+			CredentialBackend: testFactory(t),
+			Steps: []logicaltest.TestStep{
+				testAccStepCertWithExtraParams(t, "alpha", alphaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, alphaRoleFailClosed),
+				// Fill the cache before beta exists.
+				testAccStepLoginInvalid(t, connState),
+				// Writing beta clears the cache so the next unnamed login reloads all roles.
+				testAccStepCertWithExtraParams(t, "beta", betaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, betaRoleFailOpen),
+				testAccStepLoginInvalid(t, connState),
+			},
+		})
+	})
+
+	t.Run("named and unnamed logins keep separate configs", func(t *testing.T) {
+		t.Parallel()
+
+		logicaltest.Test(t, logicaltest.TestCase{
+			CredentialBackend: testFactory(t),
+			Steps: []logicaltest.TestStep{
+				testAccStepCertWithExtraParams(t, "alpha", alphaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, alphaRoleFailClosed),
+				testAccStepCertWithExtraParams(t, "beta", betaCaPEM, "foo",
+					allowed{names: "cert.example.com"}, false, betaRoleFailOpen),
+				testAccStepLoginWithNameInvalid(t, connState, "alpha"),
+				testAccStepLoginInvalid(t, connState),
+				testAccStepLoginWithNameInvalid(t, connState, "alpha"),
+				testAccStepLoginInvalid(t, connState),
+			},
+		})
+	})
+}
+
 // TestOCSPFailOpenWithRevokeResponse validates the expected behavior with multiple OCSP servers configured
 // one that returns a Revoke response the other is not available, along with the ocsp_fail_open in multiple modes
 func TestOCSPFailOpenWithRevokeResponse(t *testing.T) {
@@ -3783,7 +4192,7 @@ func TestRecoverPartialLoad(t *testing.T) {
 	storage.FailGet(true)
 
 	// ...can we load certificates? no.
-	_, _, trustedNonCAs, _ := b.getTrustedCerts(ctx, storage, "")
+	_, _, trustedNonCAs := b.getTrustedCerts(ctx, storage, "")
 	require.Len(t, trustedNonCAs, 0, "should have no non CA certificates yet")
 
 	// We should have a cache, and it should have a retry assocaited with it.
@@ -3797,7 +4206,7 @@ func TestRecoverPartialLoad(t *testing.T) {
 	storage.FailGet(false)
 
 	// Now when we get the trusted certs, it should actually work!
-	_, _, trustedNonCAs, _ = b.getTrustedCerts(ctx, storage, "")
+	_, _, trustedNonCAs = b.getTrustedCerts(ctx, storage, "")
 	require.Len(t, trustedNonCAs, 1, "should have recovered and loaded a non-CA cert")
 	require.Equal(t, trustedNonCAs[0].Entry.Name, "cert_a", "non-CA cert name didn't match")
 }
@@ -3923,4 +4332,94 @@ func createCertAndKey(t *testing.T) (caTLS tls.Certificate, leafTLS tls.Certific
 	leafTLS.Leaf = leafCert
 
 	return caTLS, leafTLS, caPEM
+}
+
+func newMLDSATestCert(t *testing.T, params mldsa.Parameters, cn string, isCA bool, parent *certhelpers.Certificate) certhelpers.Certificate {
+	t.Helper()
+
+	key, err := mldsa.GenerateKey(params)
+	require.NoError(t, err)
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err)
+
+	// CreateRevocationList requires the issuer to carry a subject key ID.
+	pubDER, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+	require.NoError(t, err)
+	subjectKeyID := sha1.Sum(pubDER)
+
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		SubjectKeyId:          subjectKeyID[:],
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-1 * time.Hour),
+		NotAfter:              time.Now().Add(1 * time.Hour),
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	if isCA {
+		template.IsCA = true
+		template.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	} else {
+		template.KeyUsage = x509.KeyUsageDigitalSignature
+		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+		template.DNSNames = []string{"*.example.com"}
+	}
+
+	signerTemplate, signerKey := template, crypto.Signer(key)
+	if parent != nil {
+		signerTemplate, signerKey = parent.Template, parent.TLSCert.PrivateKey.(crypto.Signer)
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, signerTemplate, key.PublicKey(), signerKey)
+	require.NoError(t, err)
+
+	parsed, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	require.Equal(t, x509.MLDSA, parsed.PublicKeyAlgorithm, "certificate should carry an ML-DSA public key")
+
+	// The signature algorithm is dictated by the signer's parameter set, which
+	// differs from this cert's own when a parent signed it.
+	signerParams, issuer := params, parsed
+	if parent != nil {
+		parentKey, ok := parent.TLSCert.PrivateKey.(*mldsa.PrivateKey)
+		require.True(t, ok, "parent must have an ML-DSA key")
+		signerParams, issuer = parentKey.PublicKey().Parameters(), parent.TLSCert.Leaf
+	}
+	var expectedSigAlg x509.SignatureAlgorithm
+	switch signerParams {
+	case mldsa.MLDSA44():
+		expectedSigAlg = x509.MLDSA44
+	case mldsa.MLDSA65():
+		expectedSigAlg = x509.MLDSA65
+	case mldsa.MLDSA87():
+		expectedSigAlg = x509.MLDSA87
+	}
+	require.Equal(t, expectedSigAlg, parsed.SignatureAlgorithm, "certificate should be signed with the signer's ML-DSA parameter set")
+	require.NoError(t, issuer.CheckSignature(parsed.SignatureAlgorithm, parsed.RawTBSCertificate, parsed.Signature),
+		"certificate signature should verify against its issuer")
+
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+
+	return certhelpers.Certificate{
+		PrivKey: certhelpers.KeyWrapper{
+			Pem: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		},
+		Template: template,
+		TLSCert: tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+			Leaf:        parsed,
+		},
+		RawCert: der,
+		Pem:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		IsCA:    isCA,
+	}
+}
+
+var mldsaTestParameters = map[string]mldsa.Parameters{
+	"ML-DSA-44": mldsa.MLDSA44(),
+	"ML-DSA-65": mldsa.MLDSA65(),
+	"ML-DSA-87": mldsa.MLDSA87(),
 }

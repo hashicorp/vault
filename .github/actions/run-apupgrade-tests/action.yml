@@ -23,27 +23,29 @@ inputs:
     description: |
       The source versions of Vault for Autopilot upgrade testing as a comma-separated string,
       e.g. '1.16.9+ent,1.17.7+ent,1.18.0+ent'.
+  vault-license:
+    required: true
+    description: |
+      Primary Vault Enterprise license passed to VCM and exported as VAULT_LICENSE_CI.
+  vault-license-2:
+    required: false
+    default: ""
+    description: |
+      Secondary HashiCorp Vault Enterprise license exported as VAULT_LICENSE_2.
+  vault-license-ibm:
+    required: false
+    default: ""
+    description: |
+      Primary IBM PAO Vault Enterprise license exported as VAULT_LICENSE_IBM.
+  vault-license-ibm-2:
+    required: false
+    default: ""
+    description: |
+      Secondary IBM PAO Vault Enterprise license exported as VAULT_LICENSE_IBM_2.
 
 runs:
   using: composite
   steps:
-    - name: Authenticate to Vault
-      id: vault-auth
-      shell: bash
-      run: vault-auth
-    - name: Fetch Secrets
-      id: secrets
-      uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-      with:
-        url: ${{ steps.vault-auth.outputs.addr }}
-        caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-        token: ${{ steps.vault-auth.outputs.token }}
-        secrets: |
-          kv/data/github/${{ github.repository }}/github-token username-and-token | github-token;
-          kv/data/github/${{ github.repository }}/license license_1 | VAULT_LICENSE_CI;
-          kv/data/github/${{ github.repository }}/license license_2 | VAULT_LICENSE_2;
-          kv/data/github/${{ github.repository }}/ibm-license license_1 | VAULT_LICENSE_IBM;
-          kv/data/github/${{ github.repository }}/ibm-license license_2 | VAULT_LICENSE_IBM_2;
     - name: Check out the .release/versions.hcl file from Vault Enterprise repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -51,9 +53,11 @@ runs:
     - uses: ./.github/actions/set-up-go
       with:
         github-token: ${{ inputs.github-token }}
-        no-save: true
+        cache: fetch-only
     - name: Build external tools
       uses: ./.github/actions/install-tools
+      with:
+        cache: fetch-only
     - name: Checkout VCM repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -69,6 +73,7 @@ runs:
         path: vault-tools
     - name: Install needed Vault versions
       env:
+        GOWORK: off
         GOPATH: /home/runner/go
       shell: bash
       run: |
@@ -81,16 +86,19 @@ runs:
         done
     - name: Build dev binary for binary tests
       env:
+        GOWORK: off
         GOPATH: /home/runner/go
         # This action is only called from ENT workflows; GOPRIVATE is unconditionally required.
         GOPRIVATE: github.com/hashicorp/*
         GIT_CONFIG_COUNT: "1"
         GIT_CONFIG_KEY_0: url.https://user:${{ inputs.github-token }}@github.com.insteadOf
         GIT_CONFIG_VALUE_0: https://github.com
+        # Skip go generate. Generated code should be checked in.
+        SKIP_GEN: "1"
       shell: bash
       run: |
         cd "${GITHUB_WORKSPACE}" || exit 1
-        time make prep dev
+        time make dev
 
         # Save the binary we just build under the current Vault version number to VVM
         # for apupgrade to use as a target version
@@ -102,20 +110,29 @@ runs:
       with:
         sqlc-version: '1.29.0'
     - name: Build VCM
+      env:
+        GOWORK: off
       shell: bash
       run: |
         cd "${GITHUB_WORKSPACE}/vcm" || exit 1
         make
     - name: Build Autopilot upgrade tool
+      env:
+        GOWORK: off
       shell: bash
       run: |
         cd "${GITHUB_WORKSPACE}/vault-tools/apupgrade" || exit 1
-        GOWORK=off go build -o apupgrade .
+        go build -o apupgrade .
     - name: Run Autopilot upgrade tool
       shell: bash
+      env:
+        VAULT_LICENSE_CI: ${{ inputs.vault-license }}
+        VAULT_LICENSE_2: ${{ inputs.vault-license-2 }}
+        VAULT_LICENSE_IBM: ${{ inputs.vault-license-ibm }}
+        VAULT_LICENSE_IBM_2: ${{ inputs.vault-license-ibm-2 }}
       run: |
         # Write the license to a file for VCM to use
-        echo "${{ steps.secrets.outputs.VAULT_LICENSE_CI }}" > "${GITHUB_WORKSPACE}/license.hclic"
+        printf '%s\n' "${VAULT_LICENSE_CI}" > "${GITHUB_WORKSPACE}/license.hclic"
         export VAULT_LICENSE_PATH="${GITHUB_WORKSPACE}/license.hclic"
 
         # Unset VAULT_ADDR to avoid any conflicts with VCM and apupgrade

@@ -10,7 +10,6 @@ import { task, timeout } from 'ember-concurrency';
 import Ember from 'ember';
 import getStorage from '../../lib/token-storage';
 import localStorage from 'vault/lib/local-storage';
-import clearModelCache from 'vault/utils/shared-model-boundary';
 import { assert } from '@ember/debug';
 import config from 'vault/config/environment';
 
@@ -58,10 +57,7 @@ export default class ClusterRoute extends Route {
   @service('namespace') namespaceService;
   @service permissions;
   @service router;
-  @service store;
   @service version;
-
-  modelTypes = ['node', 'secret', 'secret-engine'];
 
   queryParams = {
     namespaceQueryParam: {
@@ -69,11 +65,8 @@ export default class ClusterRoute extends Route {
     },
   };
 
-  getClusterId(params) {
-    const { cluster_name } = params;
-    const records = this.store.peekAll('cluster');
-    const cluster = records.find((record) => record.name === cluster_name);
-    return cluster?.id ?? null;
+  getCluster(params) {
+    return this.modelFor('vault').find((cluster) => cluster.name === params.cluster_name);
   }
 
   async beforeModel() {
@@ -105,16 +98,16 @@ export default class ClusterRoute extends Route {
       }
     }
     this.namespaceService.setNamespace(namespace);
-    const id = this.getClusterId(params);
-    if (id) {
-      this.auth.setCluster(id);
+    const cluster = this.getCluster(params);
+    if (cluster) {
+      this.auth.setCluster(cluster.id);
       if (this.auth.currentToken) {
         this.version.fetchVersion();
         await this.permissions.getPaths.perform();
       }
       return this.version.fetchFeatures();
     } else {
-      return reject({ httpStatus: 404, path: params.cluster_name });
+      return reject({ status: 404, path: params.cluster_name });
     }
   }
 
@@ -122,8 +115,7 @@ export default class ClusterRoute extends Route {
     // if a user's browser settings block localStorage they will be unable to use Vault. The method will throw the error and the rest of the application will not load.
     localStorage.isLocalStorageSupported();
 
-    const id = this.getClusterId(params);
-    return this.store.findRecord('cluster', id);
+    return this.getCluster(params).reload();
   }
 
   poll = task({ keepLatest: true }, async () => {
@@ -190,12 +182,15 @@ export default class ClusterRoute extends Route {
   }
 
   async addAnalyticsService(model) {
-    // HVD-managed clusters use PostHog, started at the application-route level.
-    // Segment is Self-Managed only.
+    // HVD-managed clusters start Segment at the application-route level, with no
+    // consent gate. The consent-gated Segment start is Self-Managed only.
     if (!this.flagsService.isHvdManaged) await this.startVaultSmAnalytics();
 
-    // identify user for analytics service
-    if (this.analytics.activated) {
+    // Identify the user for analytics. Compute the identity when analytics is
+    // active OR when the consent banner is about to prompt — in the latter case
+    // the analytics service caches it and applies it if the user accepts, so the
+    // session is identified even though consent is granted after this route loads.
+    if (this.analytics.activated || this.analytics.shouldPromptConsent) {
       let licenseId = '';
 
       try {
@@ -223,7 +218,12 @@ export default class ClusterRoute extends Route {
           version: model.version.version,
           storageType: model.storageType,
           replicationMode: model.replicationMode,
-          isEnterprise: Boolean(model.license),
+          // Use the version service (resolved in the parent `vault` route via
+          // fetchType) rather than `model.license`, which is loaded by a separate
+          // license fetch and is frequently null here — making an enterprise
+          // cluster report productPlanName "community".
+          isEnterprise: this.version.isEnterprise,
+          isHvdManaged: this.flagsService.isHvdManaged,
         });
       } catch (e) {
         console.error('unable to start analytics', e);
@@ -232,7 +232,6 @@ export default class ClusterRoute extends Route {
   }
 
   deactivate() {
-    clearModelCache(this.store, this.modelTypes);
     this.poll.cancelAll();
   }
 
@@ -242,7 +241,7 @@ export default class ClusterRoute extends Route {
   }
 
   error = (e) => {
-    if (e.httpStatus === 503 && e.errors[0] === 'Vault is sealed') {
+    if (e.status === 503 && e.errors?.[0] === 'Vault is sealed') {
       this.refresh();
     }
     return true;

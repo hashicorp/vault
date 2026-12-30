@@ -67,10 +67,6 @@ export interface JwtOidcAuthUrlResponse extends ApiResponse {
   data: { auth_url: string };
 }
 
-export interface OktaVerifyApiResponse extends ApiResponse {
-  data: { correct_answer: number };
-}
-
 export interface SamlLoginApiResponse extends ApiResponse {
   auth: AuthResponseAuthKey;
 }
@@ -96,8 +92,16 @@ export interface UsernameLoginResponse extends ApiResponse {
 export type UserLockoutConfig = {
   lockout_threshold?: string;
   lockout_duration?: string;
-  lockout_counter_reset?: string;
+  lockout_counter_reset_duration?: string;
   lockout_disable?: boolean;
+};
+
+// The lockout settings as returned for an existing mount, with durations in seconds.
+export type UserLockoutConfigResponse = {
+  user_lockout_threshold?: number;
+  user_lockout_duration?: number;
+  user_lockout_counter_reset_duration?: number;
+  user_lockout_disable?: boolean;
 };
 
 export type AuthMethodFormData = AuthEnableMethodRequest & {

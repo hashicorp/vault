@@ -19,7 +19,6 @@ module.exports = function (environment) {
         // e.g. 'with-controller': true
       },
       EXTEND_PROTOTYPES: {
-        Date: false, // Prevent Ember Data from overriding Date.parse.
         String: false, // Prevent user from using an Ember string method on string. ex: "foo".capitalize();
       },
     },
@@ -62,15 +61,6 @@ module.exports = function (environment) {
       };
     }
 
-    if (process.env.ENABLE_POSTHOG) {
-      ENV.APP.ANALYTICS_CONFIG = {
-        provider: 'posthog',
-        enabled: true,
-        project_id: 'phc_zPQ9fPlFj4ZTYKJmThG1C8AE4J4RgPQx8dJJ7agg4SG',
-        api_host: 'https://eu.i.posthog.com',
-      };
-    }
-
     if (process.env.ENABLE_SEGMENT && process.env.SEGMENT_WRITE_KEY) {
       ENV.APP.ANALYTICS_CONFIG = {
         provider: 'segment',
@@ -93,6 +83,8 @@ module.exports = function (environment) {
       enabled: false,
     };
     ENV.APP.ANALYTICS_CONFIG = { enabled: false };
+    // Set DARK_THEME_AUDIT=true to enable the dark-theme audit setup in test-helper.js.
+    ENV.APP.DARK_THEME_AUDIT = process.env.DARK_THEME_AUDIT === 'true';
   }
 
   if (environment !== 'production') {
@@ -102,9 +94,8 @@ module.exports = function (environment) {
   if (environment === 'production') {
     ENV.APP.ANALYTICS_CONFIG = {
       enabled: true,
-      project_id: 'phc_pIw6t5numW5jDram4dnJjSnwDOorf9IGd1MmlFp0dHh', // PostHog (HVD)
-      api_host: 'https://eu.i.posthog.com', // PostHog (HVD)
-      write_key: 'a3CIuUGMSQs6JCeNfiguoXqGi95XvpDz', // Segment (Vault SM)
+      provider: 'segment',
+      write_key: 'a3CIuUGMSQs6JCeNfiguoXqGi95XvpDz', // Segment
     };
   }
 

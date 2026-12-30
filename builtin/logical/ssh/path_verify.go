@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/vault/api"
 	"github.com/hashicorp/vault/sdk/framework"
+	"github.com/hashicorp/vault/sdk/helper/locksutil"
 	"github.com/hashicorp/vault/sdk/logical"
 )
 
@@ -50,6 +51,29 @@ func (b *backend) getOTP(ctx context.Context, s logical.Storage, n string) (*ssh
 	return &result, nil
 }
 
+// consumeOTP reads and deletes the OTP as a single step per OTP, so that
+// concurrent callers cannot all observe the same entry. It returns nil if no
+// entry exists. Errors are returned without a result (fail closed).
+func (b *backend) consumeOTP(ctx context.Context, s logical.Storage, otpSalted string) (*sshOTP, error) {
+	lock := locksutil.LockForKey(b.otpLocks, otpSalted)
+	lock.Lock()
+	defer lock.Unlock()
+
+	otpEntry, err := b.getOTP(ctx, s, otpSalted)
+	if err != nil {
+		return nil, err
+	}
+	if otpEntry == nil {
+		return nil, nil
+	}
+
+	// Delete the OTP if found. This is what makes the key an OTP.
+	if err := s.Delete(ctx, "otp/"+otpSalted); err != nil {
+		return nil, err
+	}
+	return otpEntry, nil
+}
+
 func (b *backend) pathVerifyWrite(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
 	otp := d.Get("otp").(string)
 
@@ -73,19 +97,14 @@ func (b *backend) pathVerifyWrite(ctx context.Context, req *logical.Request, d *
 	}
 	otpSalted := salt.SaltID(otp)
 
-	// Return nil if there is no entry found for the OTP
-	otpEntry, err := b.getOTP(ctx, req.Storage, otpSalted)
+	// Return an error response if there is no entry found for the OTP. The
+	// entry is deleted as part of consuming it.
+	otpEntry, err := b.consumeOTP(ctx, req.Storage, otpSalted)
 	if err != nil {
 		return nil, err
 	}
 	if otpEntry == nil {
 		return logical.ErrorResponse("OTP not found"), nil
-	}
-
-	// Delete the OTP if found. This is what makes the key an OTP.
-	err = req.Storage.Delete(ctx, "otp/"+otpSalted)
-	if err != nil {
-		return nil, err
 	}
 
 	b.TryRecordObservationWithRequest(ctx, req, ObservationTypeSSHOTPVerify, map[string]interface{}{

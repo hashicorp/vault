@@ -24,8 +24,8 @@ import (
 	"github.com/hashicorp/vault/helper/activationflags"
 	"github.com/hashicorp/vault/helper/identity"
 	"github.com/hashicorp/vault/helper/identity/mfa"
-	"github.com/hashicorp/vault/helper/namespace"
 	"github.com/hashicorp/vault/helper/storagepacker"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault/observations"
@@ -166,10 +166,12 @@ func (i *IdentityStore) loadArtifacts(ctx context.Context, isActive bool) error 
 		return err
 	}
 
-	// Also reset the conflict resolver so that we report potential duplicates to
-	// be resolved before it's safe to return to case-insensitive mode.
+	// Use a temporary resolver to collect a complete report while loading in
+	// case-sensitive mode.
+	originalResolver := i.conflictResolver
 	reporterResolver := newDuplicateReportingErrorResolver(i.logger)
 	i.conflictResolver = reporterResolver
+	defer func() { i.conflictResolver = originalResolver }()
 
 	// Attempt to load identity artifacts once more after memdb is reset to
 	// accept case sensitive names
@@ -227,9 +229,9 @@ func (i *IdentityStore) activateDeduplication() error {
 		reloadCtx := namespace.RootContext(context.Background())
 
 		// If we fail to load from storage, we'll end up with a broken
-		// IdentityStore, so we're better of just sealing and letting another node
+		// IdentityStore, so we're better off just sealing and letting another node
 		// take over!
-		if err := i.loadArtifacts(reloadCtx, i.localNode.HAState() == consts.Active); err != nil {
+		if err := i.loadArtifacts(reloadCtx, i.localNode.HAStateWithLock() == consts.Active); err != nil {
 			i.logger.Error("failed to activate identity deduplication, shutting down")
 			i.activationErrorHandler.Shutdown()
 			return
@@ -334,7 +336,7 @@ func (i *IdentityStore) loadGroups(ctx context.Context, isActive bool) error {
 			// Before pull#5786, entity memberships in groups were not getting
 			// updated when respective entities were deleted. This is here to
 			// check that the entity IDs in the group are indeed valid, and if
-			// not remove them.
+			// not replace absorbed IDs with compatible survivors or remove them.
 			for _, memberEntityID := range group.MemberEntityIDs {
 				entity, err := i.MemDBEntityByID(memberEntityID, false)
 				if err != nil {
@@ -342,8 +344,18 @@ func (i *IdentityStore) loadGroups(ctx context.Context, isActive bool) error {
 					return err
 				}
 				if entity == nil {
+					survivor, err := i.MemDBEntityByMergedEntityIDInTxn(txn, memberEntityID, false)
+					if err != nil {
+						txn.Abort()
+						return err
+					}
 					persist = true
 					group.MemberEntityIDs = strutil.StrListDelete(group.MemberEntityIDs, memberEntityID)
+					if survivor != nil && survivor.NamespaceID == group.NamespaceID &&
+						(group.ScimClientID == "" || group.ScimClientID == survivor.ScimClientID) &&
+						!strutil.StrListContains(group.MemberEntityIDs, survivor.ID) {
+						group.MemberEntityIDs = append(group.MemberEntityIDs, survivor.ID)
+					}
 				}
 			}
 
@@ -654,7 +666,7 @@ LOOP:
 					}
 
 					// Check and repair any integrity issues in the entity. Issues here
-					// ought to be extremely rare but have been seen in clusters where
+					// ought to be extremely rare but have been seen in clusters
 					// where bugs in older versions of Vault might have persisted
 					// corrupted entities. These corrupted entities may have duplicate
 					// and/or dangling aliases that need to be cleaned up before we
@@ -670,10 +682,20 @@ LOOP:
 							"has_nil_aliases", integrityCheck.hasNilAliases,
 							"dangling_aliases", integrityCheck.danglingAliases,
 							"aliases_with_duplicate_instances", slices.Sorted(maps.Keys(integrityCheck.duplicateAliases)),
+							"aliases_with_duplicate_factors", integrityCheck.duplicateFactorsAliases,
 						)
 
 						if integrityCheck == nil {
 							return fmt.Errorf("identity entity integrity check failed; no plan to repair was generated: %w", err)
+						}
+
+						if len(integrityCheck.duplicateFactorsAliases) > 0 {
+							for _, alias := range integrityCheck.duplicateFactorsAliases {
+								i.logger.Warn("duplicate factors alias detected in entity", entity.ID,
+									"duplicate alias id", alias.ID,
+									"duplicate name", alias.Name,
+									"duplicate mount accessor", alias.MountAccessor)
+							}
 						}
 
 						if err = integrityCheck.repair(i.logger); err != nil {
@@ -898,6 +920,14 @@ func (i *IdentityStore) upsertEntityInTxn(ctx context.Context, txn *memdb.Txn, e
 
 	if entity == nil {
 		return false, errors.New("entity is nil")
+	}
+
+	if IsEphemeralEntityID(entity.ID) {
+		return false, errEphemeralEntityID(entity.ID)
+	}
+
+	if previousEntity != nil && IsEphemeralEntityID(previousEntity.ID) {
+		return false, errEphemeralEntityID(previousEntity.ID)
 	}
 
 	if entity.NamespaceID == "" {
@@ -2241,6 +2271,9 @@ func (i *IdentityStore) sanitizeAndUpsertGroup(ctx context.Context, group *ident
 	if group.MemberEntityIDs != nil {
 		group.MemberEntityIDs = strutil.RemoveDuplicates(group.MemberEntityIDs, false)
 		for _, entityID := range group.MemberEntityIDs {
+			if IsEphemeralEntityID(entityID) {
+				return errEphemeralEntityID(entityID)
+			}
 			entity, err := i.MemDBEntityByID(entityID, false)
 			if err != nil {
 				return fmt.Errorf("failed to validate entity ID %q: %w", entityID, err)
@@ -3114,6 +3147,9 @@ func (i *IdentityStore) refreshExternalGroupMembershipsByEntityID(ctx context.Co
 
 		var newGroups []*identity.Group
 		var validAliases []*logical.Alias
+
+		// seenGroupIDs prevents duplicate group objects when a JWT/OIDC token carries repeated group-name entries.
+		seenGroupIDs := make(map[string]struct{})
 		for _, alias := range groupAliases {
 			aliasByFactors, err := i.MemDBAliasByFactorsInTxn(txn, alias.MountAccessor, alias.Name, true, true)
 			if err != nil {
@@ -3130,6 +3166,10 @@ func (i *IdentityStore) refreshExternalGroupMembershipsByEntityID(ctx context.Co
 				return false, nil, fmt.Errorf("group unavailable for a valid alias ID %q", aliasByFactors.ID)
 			}
 
+			if _, alreadySeen := seenGroupIDs[mappingGroup.ID]; alreadySeen {
+				continue
+			}
+			seenGroupIDs[mappingGroup.ID] = struct{}{}
 			newGroups = append(newGroups, mappingGroup)
 			validAliases = append(validAliases, alias)
 		}
@@ -3150,7 +3190,11 @@ func (i *IdentityStore) refreshExternalGroupMembershipsByEntityID(ctx context.Co
 
 			i.logger.Debug("adding member entity ID to external group", "member_entity_id", entityID, "group_id", group.ID)
 
-			group.MemberEntityIDs = append(group.MemberEntityIDs, entityID)
+			// Guard against duplicates even if newGroups was somehow not
+			// deduplicated upstream (e.g. concurrent writes on a standby).
+			if !strutil.StrListContains(group.MemberEntityIDs, entityID) {
+				group.MemberEntityIDs = append(group.MemberEntityIDs, entityID)
+			}
 
 			err = i.UpsertGroupInTxn(ctx, txn, group, true)
 			if errors.Is(err, logical.ErrReadOnly) {

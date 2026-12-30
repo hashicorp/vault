@@ -86,6 +86,14 @@ type CreateBackportReq struct {
 	// BackportLabelPrefix is the backport label prefix. E.g. "backport". This
 	// should only be used for testing before the new workflow is active.
 	BackportLabelPrefix string
+
+	// BackportFailedLabel is the label to apply to the original pull request
+	// when one or more backport attempts fail. E.g. "backport-failed". When
+	// empty, no label is applied.
+	BackportFailedLabel string
+
+	// WorkflowURL is the URL of the GitHub Actions workflow run triggering the backport.
+	WorkflowURL string
 }
 
 // NewCreateBackportReqOpt is a functional option to set fields when calling
@@ -116,6 +124,17 @@ type CreateBackportAttempt struct {
 	Skipped       bool                   `json:"skipped,omitempty"`
 	SkippedReason string                 `json:"skipped_reason,omitempty"`
 	PullRequest   *libgithub.PullRequest `json:"pull_request,omitempty"`
+
+	// postCreateFailed is set when assigning, requesting review or copying labels
+	// failed after the pull request was opened. Unlike a conflict, which we
+	// handle by opening a draft, these are unexpected and must fail the run.
+	postCreateFailed bool
+}
+
+// pushed reports whether the attempt's branch was pushed. A pull request is only
+// opened after a successful push.
+func (a *CreateBackportAttempt) pushed() bool {
+	return a.PullRequest != nil
 }
 
 // NewCreateBackportReq takes variable options and returns a new
@@ -145,80 +164,88 @@ func WithCreateBackportReqOwner(owner string) NewCreateBackportReqOpt {
 	}
 }
 
-// WithCreateBrackportReqRepo sets the Repo
-func WithCreateBrackportReqRepo(repo string) NewCreateBackportReqOpt {
+// WithCreateBackportReqRepo sets the Repo
+func WithCreateBackportReqRepo(repo string) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.Repo = repo
 	}
 }
 
-// WithCreateBrackportReqRepoDir sets the RepoDir
-func WithCreateBrackportReqRepoDir(dir string) NewCreateBackportReqOpt {
+// WithCreateBackportReqRepoDir sets the RepoDir
+func WithCreateBackportReqRepoDir(dir string) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.RepoDir = dir
 	}
 }
 
-// WithCreateBrackportReqPullNumber sets the PullNumber
-func WithCreateBrackportReqPullNumber(number uint) NewCreateBackportReqOpt {
+// WithCreateBackportReqPullNumber sets the PullNumber
+func WithCreateBackportReqPullNumber(number uint) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.PullNumber = number
 	}
 }
 
-// WithCreateBrackportReqBaseOrigin sets the BaseOrigin
-func WithCreateBrackportReqBaseOrigin(origin string) NewCreateBackportReqOpt {
+// WithCreateBackportReqBaseOrigin sets the BaseOrigin
+func WithCreateBackportReqBaseOrigin(origin string) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.BaseOrigin = origin
 	}
 }
 
-// WithCreateBrackportReqVersionsDecodeRes sets the VersionsDecodeRes
-func WithCreateBrackportReqVersionsDecodeRes(res *releases.DecodeRes) NewCreateBackportReqOpt {
+// WithCreateBackportReqVersionsDecodeRes sets the VersionsDecodeRes
+func WithCreateBackportReqVersionsDecodeRes(res *releases.DecodeRes) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.VersionsDecodeRes = res
 	}
 }
 
-// WithCreateBrackportReqCEExclude sets the CEExclude
-func WithCreateBrackportReqCEExclude(exclude changed.FileGroups) NewCreateBackportReqOpt {
+// WithCreateBackportReqCEExclude sets the CEExclude
+func WithCreateBackportReqCEExclude(exclude changed.FileGroups) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.CEExclude = exclude
 	}
 }
 
-// WithCreateBrackportReqCEBranchPrefix sets the CEBranchPrefix
-func WithCreateBrackportReqCEBranchPrefix(prefix string) NewCreateBackportReqOpt {
+// WithCreateBackportReqCEBranchPrefix sets the CEBranchPrefix
+func WithCreateBackportReqCEBranchPrefix(prefix string) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.CEBranchPrefix = prefix
 	}
 }
 
-// WithCreateBrackportReqConfigDecodeRes sets the DecodeRes
-func WithCreateBrackportReqConfigDecodeRes(res *config.DecodeRes) NewCreateBackportReqOpt {
+// WithCreateBackportReqConfigDecodeRes sets the DecodeRes
+func WithCreateBackportReqConfigDecodeRes(res *config.DecodeRes) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.ConfigDecodeRes = res
 	}
 }
 
-// WithCreateBrackportReqAllowInactiveGroups sets the CEAllowInactiveGroups
-func WithCreateBrackportReqAllowInactiveGroups(groups changed.FileGroups) NewCreateBackportReqOpt {
+// WithCreateBackportReqAllowInactiveGroups sets the CEAllowInactiveGroups
+func WithCreateBackportReqAllowInactiveGroups(groups changed.FileGroups) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.CEAllowInactiveGroups = groups
 	}
 }
 
-// WithCreateBrackportReqEntBranchPrefix sets the EntBranchPrefix
-func WithCreateBrackportReqEntBranchPrefix(prefix string) NewCreateBackportReqOpt {
+// WithCreateBackportReqEntBranchPrefix sets the EntBranchPrefix
+func WithCreateBackportReqEntBranchPrefix(prefix string) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.EntBranchPrefix = prefix
 	}
 }
 
-// WithCreateBrackportReqBackportLabelPrefix sets the BackportLabelPrefix
-func WithCreateBrackportReqBackportLabelPrefix(prefix string) NewCreateBackportReqOpt {
+// WithCreateBackportReqBackportLabelPrefix sets the BackportLabelPrefix
+func WithCreateBackportReqBackportLabelPrefix(prefix string) NewCreateBackportReqOpt {
 	return func(req *CreateBackportReq) {
 		req.BackportLabelPrefix = prefix
+	}
+}
+
+// WithCreateBackportReqBackportFailedLabel sets the BackportFailedLabel, which
+// is applied to the original pull request when one or more backport attempts fail.
+func WithCreateBackportReqBackportFailedLabel(label string) NewCreateBackportReqOpt {
+	return func(req *CreateBackportReq) {
+		req.BackportFailedLabel = label
 	}
 }
 
@@ -303,6 +330,10 @@ func (r *CreateBackportReq) Run(
 		res.Comment, err1 = createPullRequestComment(
 			ctx, github, r.Owner, r.Repo, int(r.PullNumber), res.CommentBody(),
 		)
+
+		// Apply or remove the backport failed label on the original PR depending
+		// on whether any errors occurred during the run.
+		err1 = errors.Join(err1, r.syncBackportFailedLabel(ctx, github, res.Err()))
 
 		// Set our finalized error on our response and also update our returned error
 		res.Error = errors.Join(res.Error, err1)
@@ -480,17 +511,21 @@ func (r *CreateBackportReq) Validate(ctx context.Context) error {
 
 // AttemptErrors are any potential errors encountered during our backport attempts
 func (r *CreateBackportRes) AttemptErrors() []error {
+	return r.attemptErrorsWhere(func(a *CreateBackportAttempt) bool { return a.Error != nil })
+}
+
+// attemptErrorsWhere returns the errors, in stable order, of the attempts for which
+// include returns true.
+func (r *CreateBackportRes) attemptErrorsWhere(include func(*CreateBackportAttempt) bool) []error {
 	if r == nil || len(r.Attempts) < 1 {
 		return nil
 	}
 
 	errs := []error{}
 	for _, k := range slices.Sorted(maps.Keys(r.Attempts)) {
-		a := r.Attempts[k]
-		if a.Error == nil {
-			continue
+		if a := r.Attempts[k]; include(a) {
+			errs = append(errs, a.Error)
 		}
-		errs = append(errs, a.Error)
 	}
 
 	return errs
@@ -503,7 +538,7 @@ func (r *CreateBackportRes) CommentBody() string {
 		return "no backport response has been initialized"
 	}
 
-	t := r.ToTable()
+	t := escapeMarkdownTableColumns(r.ToTable(), 1, 2, 3, 4, 5)
 	err := r.Err()
 	if err == nil {
 		t.SetTitle("Backport workflow completed!")
@@ -538,6 +573,22 @@ func (r *CreateBackportRes) Err() error {
 	return errors.Join(r.Error, errors.Join(r.AttemptErrors()...))
 }
 
+// ExitErr is like Err() but ignores attempt errors that still pushed a branch
+// and opened a pull request (e.g. cherry-pick conflicts), which are reported in
+// the comment, label and output instead of failing the run. Failures to assign,
+// request review or copy labels after the pull request was opened still count.
+func (r *CreateBackportRes) ExitErr() error {
+	if r == nil {
+		return fmt.Errorf("uninitialized")
+	}
+
+	failed := r.attemptErrorsWhere(func(a *CreateBackportAttempt) bool {
+		return a.Error != nil && (!a.pushed() || a.postCreateFailed)
+	})
+
+	return errors.Join(r.Error, errors.Join(failed...))
+}
+
 // ToJSON marshals the response to JSON.
 func (r *CreateBackportRes) ToJSON() ([]byte, error) {
 	b, err := json.Marshal(r)
@@ -566,7 +617,7 @@ func (r *CreateBackportRes) ToTable() table.Writer {
 		if values.PullRequest != nil {
 			row = append(row, values.PullRequest.GetHTMLURL())
 		} else {
-			row = append(row, nil)
+			row = append(row, "")
 		}
 		valErr := ""
 		if values.Error != nil {
@@ -729,20 +780,17 @@ func (r *CreateBackportReq) backportRef(
 	prBody, err := renderEmbeddedTemplate(templateName, struct {
 		OriginPullRequest *libgithub.PullRequest
 		Attempt           *CreateBackportAttempt
-	}{pr, res})
+		WorkflowURL       string
+	}{pr, res, r.WorkflowURL})
 	if err != nil {
 		res.Error = fmt.Errorf("creating backport pull request body %w", err)
 		return res
 	}
 	limitedPRBody := limitCharacters(prBody)
-	res.PullRequest, _, err = github.PullRequests.Create(
-		ctx, r.Owner, r.Repo, &libgithub.NewPullRequest{
-			Title:    &prTitle,
-			Head:     &branchName,
-			HeadRepo: &r.Repo,
-			Base:     &ref,
-			Body:     &limitedPRBody,
-		},
+
+	// Open as a draft if there was an error, or else proceed normally
+	res.PullRequest, err = r.createBackportPullRequest(
+		ctx, github, prTitle, branchName, ref, limitedPRBody, res.Error != nil,
 	)
 	if err != nil {
 		res.Error = fmt.Errorf("creating backport pull request %w", err)
@@ -760,21 +808,24 @@ func (r *CreateBackportReq) backportRef(
 		[]string{pr.GetAssignee().GetLogin(), pr.GetMergedBy().GetLogin()},
 	)
 	if err != nil {
-		res.Error = fmt.Errorf("assigning ownership to backport pull request %w", err)
+		res.Error = errors.Join(res.Error, fmt.Errorf("assigning ownership to backport pull request %w", err))
+		res.postCreateFailed = true
 		return res
 	}
 
-	// Request review from the PR author
+	// Request review from the PR author, or from the assignees when the PR was
+	// opened by the same account that opened the backport.
 	err = addReviewers(
 		ctx,
 		github,
 		r.Owner,
 		r.Repo,
 		int(res.PullRequest.GetNumber()),
-		[]string{pr.GetUser().GetLogin()},
+		backportReviewers(pr, res.PullRequest.GetUser().GetLogin()),
 	)
 	if err != nil {
-		res.Error = fmt.Errorf("requesting review from PR author on backport pull request %w", err)
+		res.Error = errors.Join(res.Error, fmt.Errorf("requesting review on backport pull request %w", err))
+		res.postCreateFailed = true
 		return res
 	}
 
@@ -789,11 +840,57 @@ func (r *CreateBackportReq) backportRef(
 		labelsToAdd,
 	)
 	if err != nil {
-		res.Error = fmt.Errorf("adding labels to backport PR: %w", err)
+		res.Error = errors.Join(res.Error, fmt.Errorf("adding labels to backport PR: %w", err))
+		res.postCreateFailed = true
 		return res
 	}
 
 	return res
+}
+
+// createBackportPullRequest opens the backport pull request. When draft is
+// true the pull request is opened as a draft.
+func (r *CreateBackportReq) createBackportPullRequest(
+	ctx context.Context,
+	github *libgithub.Client,
+	title string,
+	head string,
+	base string,
+	body string,
+	draft bool,
+) (*libgithub.PullRequest, error) {
+	pr, _, err := github.PullRequests.Create(ctx, r.Owner, r.Repo, &libgithub.NewPullRequest{
+		Title:    &title,
+		Head:     &head,
+		HeadRepo: &r.Repo,
+		Base:     &base,
+		Body:     &body,
+		Draft:    &draft,
+	})
+
+	return pr, err
+}
+
+// backportReviewers returns the logins to request reviews from on a backport
+// pull request. We usually request the author of the original pull request.
+// When the original pull request was opened by the same account that opens the
+// backport, e.g. automated plugin updates, GitHub won't allow that account to
+// review its own pull request. In that case we request the people the backport
+// is assigned to instead: the original assignee and whoever merged it.
+func backportReviewers(pr *libgithub.PullRequest, backportAuthor string) []string {
+	author := pr.GetUser().GetLogin()
+	if author != backportAuthor {
+		return []string{author}
+	}
+
+	reviewers := []string{}
+	for _, login := range []string{pr.GetAssignee().GetLogin(), pr.GetMergedBy().GetLogin()} {
+		if login != "" && login != backportAuthor && !slices.Contains(reviewers, login) {
+			reviewers = append(reviewers, login)
+		}
+	}
+
+	return reviewers
 }
 
 // backportCECommitWithPatch backports a commit to the currently checked out
@@ -1128,4 +1225,23 @@ func (r *CreateBackportReq) shouldSkipRef(
 	return fmt.Sprintf(
 		"could not find branch in active branches configuration: %s", baseRefVersion,
 	), true
+}
+
+// syncBackportFailedLabel applies the BackportFailedLabel to the original PR
+// when runErr is non-nil, and removes it when runErr is nil (clearing any label
+// set by a previous failed run). It is a no-op when BackportFailedLabel is empty.
+func (r *CreateBackportReq) syncBackportFailedLabel(
+	ctx context.Context,
+	github *libgithub.Client,
+	runErr error,
+) error {
+	if r.BackportFailedLabel == "" {
+		return nil
+	}
+
+	if runErr != nil {
+		return addLabelsToIssue(ctx, github, r.Owner, r.Repo, int(r.PullNumber), []string{r.BackportFailedLabel})
+	}
+
+	return removeLabelFromIssue(ctx, github, r.Owner, r.Repo, int(r.PullNumber), r.BackportFailedLabel)
 }

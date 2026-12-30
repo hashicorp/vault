@@ -16,7 +16,7 @@ import (
 	"github.com/hashicorp/go-uuid"
 	credGithub "github.com/hashicorp/vault/builtin/credential/github"
 	"github.com/hashicorp/vault/helper/identity"
-	"github.com/hashicorp/vault/helper/namespace"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/helper/strutil"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/require"
@@ -350,9 +350,9 @@ func TestIdentityStore_EntityByName_DoesNotAllowIDRetarget(t *testing.T) {
 	}
 }
 
-// TestIdentityStore_EntityByID_DoesNotAllowExternalIDRetarget verifies that
-// updates to entity/id paths cannot retarget a different entity via body external_id.
-func TestIdentityStore_EntityByID_DoesNotAllowExternalIDRetarget(t *testing.T) {
+// TestIdentityStore_EntityByID_IgnoresExternalID verifies that entity/id writes
+// ignore external_id rather than using it to select or modify an entity.
+func TestIdentityStore_EntityByID_IgnoresExternalID(t *testing.T) {
 	ctx := namespace.RootContext(nil)
 	is, _, _ := testIdentityStoreWithGithubAuth(ctx, t)
 
@@ -380,6 +380,13 @@ func TestIdentityStore_EntityByID_DoesNotAllowExternalIDRetarget(t *testing.T) {
 		t.Fatalf("bad: resp: %#v\nerr: %v", resp, err)
 	}
 	victimID := resp.Data["id"].(string)
+	victim, err := is.MemDBEntityByID(victimID, false)
+	if err != nil {
+		t.Fatalf("failed to read victim entity: %v", err)
+	}
+	if victim.ExternalID != "" {
+		t.Fatalf("external_id was written to a generic entity: %q", victim.ExternalID)
+	}
 
 	resp, err = is.HandleRequest(ctx, &logical.Request{
 		Path:      "entity/id/" + attackerID,
@@ -392,8 +399,26 @@ func TestIdentityStore_EntityByID_DoesNotAllowExternalIDRetarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bad: resp: %#v\nerr: %v", resp, err)
 	}
-	if resp == nil || !resp.IsError() {
-		t.Fatalf("expected error response, got: %#v", resp)
+	if resp == nil || resp.IsError() {
+		t.Fatalf("expected successful response, got: %#v", resp)
+	}
+
+	resp, err = is.HandleRequest(ctx, &logical.Request{
+		Path:      "entity/id/" + attackerID,
+		Operation: logical.ReadOperation,
+	})
+	if err != nil || (resp != nil && resp.IsError()) {
+		t.Fatalf("bad: resp: %#v\nerr: %v", resp, err)
+	}
+	if resp == nil || !strutil.StrListContains(resp.Data["policies"].([]string), "hacked-policy") {
+		t.Fatalf("attacker entity was not updated: %#v", resp)
+	}
+	attacker, err := is.MemDBEntityByID(attackerID, false)
+	if err != nil {
+		t.Fatalf("failed to read attacker entity: %v", err)
+	}
+	if attacker.ExternalID != "" {
+		t.Fatalf("external_id was written during a generic update: %q", attacker.ExternalID)
 	}
 
 	resp, err = is.HandleRequest(ctx, &logical.Request{
@@ -411,9 +436,9 @@ func TestIdentityStore_EntityByID_DoesNotAllowExternalIDRetarget(t *testing.T) {
 	}
 }
 
-// TestIdentityStore_EntityByName_DoesNotAllowExternalIDRetarget verifies that
-// updates to entity/name paths cannot retarget a different entity via body external_id.
-func TestIdentityStore_EntityByName_DoesNotAllowExternalIDRetarget(t *testing.T) {
+// TestIdentityStore_EntityByName_IgnoresExternalID verifies that entity/name
+// writes ignore external_id rather than using it to select or modify an entity.
+func TestIdentityStore_EntityByName_IgnoresExternalID(t *testing.T) {
 	ctx := namespace.RootContext(nil)
 	is, _, _ := testIdentityStoreWithGithubAuth(ctx, t)
 
@@ -429,6 +454,13 @@ func TestIdentityStore_EntityByName_DoesNotAllowExternalIDRetarget(t *testing.T)
 		t.Fatalf("bad: resp: %#v\nerr: %v", resp, err)
 	}
 	attackerID := resp.Data["id"].(string)
+	attacker, err := is.MemDBEntityByID(attackerID, false)
+	if err != nil {
+		t.Fatalf("failed to read attacker entity: %v", err)
+	}
+	if attacker.ExternalID != "" {
+		t.Fatalf("external_id was written to a generic entity: %q", attacker.ExternalID)
+	}
 
 	resp, err = is.HandleRequest(ctx, &logical.Request{
 		Path:      "entity",
@@ -452,8 +484,8 @@ func TestIdentityStore_EntityByName_DoesNotAllowExternalIDRetarget(t *testing.T)
 	if err != nil {
 		t.Fatalf("bad: resp: %#v\nerr: %v", resp, err)
 	}
-	if resp == nil || !resp.IsError() {
-		t.Fatalf("expected error response, got: %#v", resp)
+	if resp == nil || resp.IsError() {
+		t.Fatalf("expected successful response, got: %#v", resp)
 	}
 
 	resp, err = is.HandleRequest(ctx, &logical.Request{
@@ -470,7 +502,7 @@ func TestIdentityStore_EntityByName_DoesNotAllowExternalIDRetarget(t *testing.T)
 		t.Fatalf("unexpected attacker name after blocked update: %#v", resp.Data["name"])
 	}
 	if strutil.StrListContains(resp.Data["policies"].([]string), "hacked-policy") {
-		t.Fatalf("attacker policies unexpectedly include hacked-policy: %#v", resp.Data["policies"])
+		t.Fatalf("attacker entity was unexpectedly updated: %#v", resp.Data["policies"])
 	}
 
 	resp, err = is.HandleRequest(ctx, &logical.Request{
@@ -480,8 +512,11 @@ func TestIdentityStore_EntityByName_DoesNotAllowExternalIDRetarget(t *testing.T)
 	if err != nil || (resp != nil && resp.IsError()) {
 		t.Fatalf("bad: resp: %#v\nerr: %v", resp, err)
 	}
-	if resp != nil {
-		t.Fatalf("expected no entity to be created at blocked name path")
+	if resp == nil {
+		t.Fatalf("expected entity to be created at name path")
+	}
+	if resp.Data["name"] != "test-dummy-ext" {
+		t.Fatalf("unexpected entity created at name path: %#v", resp.Data)
 	}
 }
 
@@ -1598,15 +1633,16 @@ func TestIdentityStore_ProcessLocalAliasWithSameIssuerAndExternalId(t *testing.T
 }
 
 // TestIdentityStore_checkAndRepairEntityIntegrity tests the
-// checkEntityIntegrity and entityIntegrityCheck's abiltiy to repair what it
+// checkEntityIntegrity and entityIntegrityCheck's ability to repair what it
 // found.
 func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 	tests := map[string]struct {
-		setupEntity      func(t *testing.T) *identity.Entity
-		expectCheckError bool
-		expectNilAlias   bool
-		expectDangling   int
-		expectDuplicate  int
+		setupEntity            func(t *testing.T) *identity.Entity
+		expectCheckError       bool
+		expectNilAlias         bool
+		expectDuplicateFactors int
+		expectDangling         int
+		expectDuplicate        int
 	}{
 		"valid entity with no issues": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1624,10 +1660,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: false,
-			expectNilAlias:   false,
-			expectDangling:   0,
-			expectDuplicate:  0,
+			expectCheckError:       false,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 0,
+			expectDangling:         0,
+			expectDuplicate:        0,
 		},
 		"entity with nil alias": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1646,10 +1683,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   true,
-			expectDangling:   0,
-			expectDuplicate:  0,
+			expectCheckError:       true,
+			expectNilAlias:         true,
+			expectDuplicateFactors: 0,
+			expectDangling:         0,
+			expectDuplicate:        0,
 		},
 		"entity with multiple nil aliases": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1670,10 +1708,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   true,
-			expectDangling:   0,
-			expectDuplicate:  0,
+			expectCheckError:       true,
+			expectNilAlias:         true,
+			expectDuplicateFactors: 0,
+			expectDangling:         0,
+			expectDuplicate:        0,
 		},
 		"entity with dangling alias": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1691,10 +1730,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   false,
-			expectDangling:   1,
-			expectDuplicate:  0,
+			expectCheckError:       true,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 0,
+			expectDangling:         1,
+			expectDuplicate:        0,
 		},
 		"entity with multiple dangling aliases": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1722,10 +1762,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   false,
-			expectDangling:   3,
-			expectDuplicate:  0,
+			expectCheckError:       true,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 0,
+			expectDangling:         3,
+			expectDuplicate:        0,
 		},
 		"entity with duplicate alias instances same ID": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1751,10 +1792,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   false,
-			expectDangling:   0,
-			expectDuplicate:  1,
+			expectCheckError:       true,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 0,
+			expectDangling:         0,
+			expectDuplicate:        1,
 		},
 		"entity with multiple duplicate alias instances": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1786,10 +1828,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   false,
-			expectDangling:   0,
-			expectDuplicate:  1,
+			expectCheckError:       true,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 0,
+			expectDangling:         0,
+			expectDuplicate:        1,
 		},
 		"entity with dangling and duplicate aliases": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1821,10 +1864,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   false,
-			expectDangling:   1,
-			expectDuplicate:  1,
+			expectCheckError:       true,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 0,
+			expectDangling:         1,
+			expectDuplicate:        1,
 		},
 		"entity with nil, dangling, and duplicate aliases": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1858,10 +1902,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   true,
-			expectDangling:   1,
-			expectDuplicate:  1,
+			expectCheckError:       true,
+			expectNilAlias:         true,
+			expectDuplicateFactors: 0,
+			expectDangling:         1,
+			expectDuplicate:        1,
 		},
 		"entity with dangling duplicate aliases same mount and name": {
 			setupEntity: func(t *testing.T) *identity.Entity {
@@ -1889,10 +1934,11 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 					},
 				}
 			},
-			expectCheckError: true,
-			expectNilAlias:   false,
-			expectDangling:   2,
-			expectDuplicate:  0,
+			expectCheckError:       true,
+			expectNilAlias:         false,
+			expectDuplicateFactors: 1,
+			expectDangling:         2,
+			expectDuplicate:        0,
 		},
 	}
 
@@ -1916,6 +1962,7 @@ func TestIdentityStore_checkAndRepairEntityIntegrity(t *testing.T) {
 			require.Equal(t, test.expectNilAlias, check.hasNilAliases, "hasNilAliases mismatch")
 			require.Len(t, check.danglingAliases, test.expectDangling, "danglingAliases count mismatch")
 			require.Len(t, check.duplicateAliases, test.expectDuplicate, "duplicateAliases count mismatch")
+			require.Len(t, check.duplicateFactorsAliases, test.expectDuplicateFactors, "duplicateFactorsAliases count mismatch")
 
 			// If there are issues, test repair
 			if test.expectCheckError {

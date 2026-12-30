@@ -186,6 +186,9 @@ func (b *backend) pathLoginUpdate(ctx context.Context, req *logical.Request, dat
 		if entry == nil {
 			return logical.ErrorResponse("invalid role or secret ID"), logical.ErrInvalidCredentials
 		}
+		if !entry.ExpirationTime.IsZero() && !time.Now().Before(entry.ExpirationTime) {
+			return logical.ErrorResponse("invalid role or secret ID"), logical.ErrInvalidCredentials
+		}
 
 		// If a secret ID entry does not have a corresponding accessor
 		// entry, revoke the secret ID immediately
@@ -272,6 +275,9 @@ func (b *backend) pathLoginUpdate(ctx context.Context, req *logical.Request, dat
 			}
 			if entry == nil {
 				return logical.ErrorResponse("invalid role or secret ID"), nil
+			}
+			if !entry.ExpirationTime.IsZero() && !time.Now().Before(entry.ExpirationTime) {
+				return logical.ErrorResponse("invalid role or secret ID"), logical.ErrInvalidCredentials
 			}
 
 			// If there exists a single use left, delete the SecretID entry from

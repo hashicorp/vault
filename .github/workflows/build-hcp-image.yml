@@ -13,14 +13,28 @@ on:
         type: boolean
       hcp-environment:
         type: string
+      environment:
+        type: string
+        required: false
+        default: ci-infra
+    secrets:
+      ELEVATED_GITHUB_TOKEN:
+        required: true
+      HCP_USERNAME:
+        required: true
+      HCP_PASSWORD:
+        required: true
     outputs:
       artifact:
         value: shim
       image:
         value: shim
 
+permissions: {}
+
 jobs:
   create-image:
-    runs-on: ubuntu-latest
+    permissions: {}
+    runs-on: custom-linux-large-vault
     steps:
       - run: exit 0

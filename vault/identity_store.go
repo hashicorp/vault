@@ -17,10 +17,10 @@ import (
 	metrics "github.com/hashicorp/go-metrics/compat"
 	"github.com/hashicorp/go-secure-stdlib/strutil"
 	"github.com/hashicorp/vault/helper/identity"
-	"github.com/hashicorp/vault/helper/metricsutil"
-	"github.com/hashicorp/vault/helper/namespace"
 	"github.com/hashicorp/vault/helper/storagepacker"
 	"github.com/hashicorp/vault/helper/versions"
+	"github.com/hashicorp/vault/internalshared/metricsutil"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/helper/locksutil"
@@ -32,10 +32,11 @@ import (
 )
 
 const (
-	groupBucketsPrefix        = "packer/group/buckets/"
-	localAliasesBucketsPrefix = "packer/local-aliases/buckets/"
-	tpmBucketsPrefix          = "packer/tpm/buckets/"
-	tpmgroupBucketsPrefix     = "packer/tpmgroup/buckets/"
+	groupBucketsPrefix          = "packer/group/buckets/"
+	localAliasesBucketsPrefix   = "packer/local-aliases/buckets/"
+	tpmBucketsPrefix            = "packer/tpm/buckets/"
+	tpmgroupBucketsPrefix       = "packer/tpmgroup/buckets/"
+	entityMetadataBucketsPrefix = "packer/entitymetadata/buckets/"
 )
 
 var (
@@ -52,6 +53,13 @@ func (i *IdentityStore) GetDisableLowerCasedNames() bool {
 	i.lock.RLock()
 	defer i.lock.RUnlock()
 	return i.disableLowerCasedNames
+}
+
+// SetDisableLowerCasedNames sets that value to true for external tests to access. It is false by default
+func (i *IdentityStore) SetDisableLowerCasedNames() {
+	i.lock.Lock()
+	i.disableLowerCasedNames = true
+	i.lock.Unlock()
 }
 
 // resetDB callers must hold the write lock on i.lock before calling, to ensure
@@ -72,8 +80,21 @@ func (i *IdentityStore) Cleanup(context.Context) {
 	i.oidcAuthCodeCache.c.Stop()
 }
 
+// stopEntityMetadataLoad cancels the context of the background job in charge of loading entity metadata
+// from storage into memory. This is called during seal to stop the load job from continuing.
+func (i *IdentityStore) stopEntityMetadataLoad() {
+	i.entityMetadataLoadLock.Lock()
+	defer i.entityMetadataLoadLock.Unlock()
+
+	if i.entityMetadataLoadCancel != nil {
+		i.entityMetadataLoadCancel()
+		i.entityMetadataLoadCancel = nil
+	}
+}
+
 func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendConfig, logger log.Logger) (*IdentityStore, error) {
 	iStore := &IdentityStore{
+		entityMetadataLoadComplete:      make(chan struct{}),
 		view:                            config.StorageView,
 		logger:                          logger,
 		router:                          core.router,
@@ -88,6 +109,7 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 		mountLister:                     core,
 		syntheticAliasAccessorValidator: core,
 		billingCounter:                  core,
+		cohortChecker:                   core,
 		mfaBackend:                      core.loginMFABackend,
 		aliasLocks:                      locksutil.CreateLocks(),
 		activationManager:               core.FeatureActivationFlags,
@@ -100,6 +122,11 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 	if err != nil {
 		return nil, err
 	}
+
+	if err := iStore.initializeEntityMetadataDB(); err != nil {
+		return nil, fmt.Errorf("failed to initialize entity metadata database: %w", err)
+	}
+	iStore.checkEntityMetadataTracking()
 
 	entitiesPackerLogger := iStore.logger.Named("storagepacker").Named("entities")
 	core.AddLogger(entitiesPackerLogger)
@@ -139,6 +166,12 @@ func NewIdentityStore(ctx context.Context, core *Core, config *logical.BackendCo
 		return nil, fmt.Errorf("failed to create tpmgroup packer: %w", err)
 	}
 
+	entityMetadataPackerLogger := iStore.logger.Named("storagepacker").Named("entity_metadata")
+	core.AddLogger(entityMetadataPackerLogger)
+	iStore.entityMetadataPacker, err = storagepacker.NewStoragePacker(iStore.view, entityMetadataPackerLogger, entityMetadataBucketsPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create entity_metadata packer: %w", err)
+	}
 	unauthenticatedPaths := []string{
 		"oidc/.well-known/*",
 		"oidc/+/.well-known/*",
@@ -844,6 +877,11 @@ func (i *IdentityStore) invalidateEntityBucket(ctx context.Context, key string) 
 				}
 			}
 
+			if err := i.detachMovedAliasesFromStaleEntitiesInTxn(txn, bucketEntity, memDBEntities); err != nil {
+				i.logger.Error("failed to detach moved aliases from stale entities", "entity_id", bucketEntity.ID, "error", err)
+				return
+			}
+
 			_, err = i.upsertEntityInTxn(ctx, txn, bucketEntity, nil, false, false)
 			if err != nil {
 				i.logger.Error("failed to update entity in MemDB", "entity_id", bucketEntity.ID, "error", err)
@@ -893,6 +931,41 @@ func (i *IdentityStore) invalidateEntityBucket(ctx context.Context, key string) 
 	}
 
 	txn.Commit()
+}
+
+func (i *IdentityStore) detachMovedAliasesFromStaleEntitiesInTxn(txn *memdb.Txn, entity *identity.Entity, memDBEntities []*identity.Entity) error {
+	for _, incomingAlias := range entity.Aliases {
+		indexedAlias, err := i.MemDBAliasByIDInTxn(txn, incomingAlias.ID, false, false)
+		if err != nil {
+			return err
+		}
+		if indexedAlias == nil || indexedAlias.CanonicalID == entity.ID {
+			continue
+		}
+
+		sourceEntity, err := i.MemDBEntityByIDInTxn(txn, indexedAlias.CanonicalID, true)
+		if err != nil {
+			return err
+		}
+		if sourceEntity != nil {
+			sourceEntity.DeleteAliasByID(incomingAlias.ID)
+			if err := i.MemDBUpsertEntityInTxn(txn, sourceEntity); err != nil {
+				return err
+			}
+			for index, cachedEntity := range memDBEntities {
+				if cachedEntity.ID == sourceEntity.ID {
+					memDBEntities[index] = sourceEntity
+					break
+				}
+			}
+		}
+
+		if err := i.MemDBDeleteAliasByIDInTxn(txn, incomingAlias.ID, false); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (i *IdentityStore) invalidateGroupBucket(ctx context.Context, key string) {
@@ -1487,7 +1560,8 @@ func (i *IdentityStore) CreateEntity(ctx context.Context) (*identity.Entity, err
 		1,
 		[]metrics.Label{
 			nsLabel,
-		})
+		},
+	)
 
 	return entity.Clone()
 }
@@ -1611,7 +1685,8 @@ func (i *IdentityStore) CreateOrFetchEntity(ctx context.Context, alias *logical.
 				nsLabel,
 				{"auth_method", newAlias.MountType},
 				{"mount_point", newAlias.MountPath},
-			})
+			},
+		)
 		entityCreated = true
 	}
 

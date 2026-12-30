@@ -11,6 +11,7 @@ import (
 
 	uuid "github.com/hashicorp/go-uuid"
 	"github.com/hashicorp/vault/sdk/framework"
+	"github.com/hashicorp/vault/sdk/helper/locksutil"
 	"github.com/hashicorp/vault/sdk/logical"
 )
 
@@ -170,38 +171,54 @@ func (b *backend) GenerateSaltedOTP(ctx context.Context) (string, string, error)
 	return str, salt.SaltID(str), nil
 }
 
-// Generates an UUID OTP and creates an entry for the same in storage backend with its salted string.
-func (b *backend) GenerateOTPCredential(ctx context.Context, req *logical.Request, sshOTPEntry *sshOTP) (string, error) {
-	otp, otpSalted, err := b.GenerateSaltedOTP(ctx)
+// storeNewOTP stores an entry for the salted OTP unless one already exists. It
+// holds the per-OTP lock, shared with verify and revoke, across the existence
+// check and the write. It reports whether the entry was stored.
+func (b *backend) storeNewOTP(ctx context.Context, s logical.Storage, otpSalted string, sshOTPEntry *sshOTP) (bool, error) {
+	lock := locksutil.LockForKey(b.otpLocks, otpSalted)
+	lock.Lock()
+	defer lock.Unlock()
+
+	entry, err := b.getOTP(ctx, s, otpSalted)
 	if err != nil {
-		return "", err
+		return false, err
+	}
+	if entry != nil {
+		return false, nil
 	}
 
-	// Check if there is an entry already created for the newly generated OTP.
-	entry, err := b.getOTP(ctx, req.Storage, otpSalted)
+	newEntry, err := logical.StorageEntryJSON("otp/"+otpSalted, sshOTPEntry)
+	if err != nil {
+		return false, err
+	}
+	if err := s.Put(ctx, newEntry); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
-	// If entry already exists for the OTP, make sure that new OTP is not
-	// replacing an existing one by recreating new ones until an unused
-	// OTP is generated. It is very unlikely that this is the case and this
+// Generates an UUID OTP and creates an entry for the same in storage backend with its salted string.
+func (b *backend) GenerateOTPCredential(ctx context.Context, req *logical.Request, sshOTPEntry *sshOTP) (string, error) {
+	// If an entry already exists for a generated OTP, make sure that the new
+	// OTP is not replacing an existing one by generating new ones until an
+	// unused OTP is found. It is very unlikely that this is the case and this
 	// code is just for safety.
-	for err == nil && entry != nil {
+	var otp string
+	for {
+		var otpSalted string
+		var err error
 		otp, otpSalted, err = b.GenerateSaltedOTP(ctx)
 		if err != nil {
 			return "", err
 		}
-		entry, err = b.getOTP(ctx, req.Storage, otpSalted)
+
+		stored, err := b.storeNewOTP(ctx, req.Storage, otpSalted, sshOTPEntry)
 		if err != nil {
 			return "", err
 		}
-	}
-
-	// Store an entry for the salt of OTP.
-	newEntry, err := logical.StorageEntryJSON("otp/"+otpSalted, sshOTPEntry)
-	if err != nil {
-		return "", err
-	}
-	if err := req.Storage.Put(ctx, newEntry); err != nil {
-		return "", err
+		if stored {
+			break
+		}
 	}
 
 	mountInfo := sshMountAttribution(ctx, req, b.backendUUID, b.ConsumptionBillingManager.GetParentNamespaceID)

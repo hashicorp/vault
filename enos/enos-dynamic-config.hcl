@@ -9,11 +9,17 @@
 
 globals {
   sample_attributes = {
-    aws_region              = ["us-east-1", "us-east-2", "us-west-2"]
+    aws_region              = ["us-east-1", "us-west-2"]
+    consul_version          = ["1.18.2", "1.19.2", "1.20.6", "1.21.1"]
     distro_version_amzn     = ["2023"]
     distro_version_rhel     = ["8.10", "9.7", "10.1"]
     distro_version_sles     = ["15.7", "16.0"]
     distro_version_ubuntu   = ["22.04", "24.04", "26.04"]
     upgrade_initial_version = ["1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.19.4", "1.19.5", "1.20.0-rc1", "1.20.0-rc2", "1.20.0", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.21.0-rc1", "1.21.0", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "2.0.0-rc1", "2.0.0", "2.0.1", "2.0.2", "2.0.3"]
   }
+
+  // The CE versions that migrate_ce_to_ent can start from. It's always generated from the CE
+  // releases, whatever the edition of the build under test is. It's a standalone global rather than
+  // a sample attribute so that it doesn't add a sampling dimension to other scenarios.
+  ce_upgrade_initial_versions = ["1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.19.4", "1.19.5", "1.20.0-rc1", "1.20.0-rc2", "1.20.0", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.21.0-rc1", "1.21.0", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "2.0.0-rc1", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.1.0", "2.1.1", "2.1.2", "2.2.0-rc1", "2.2.0", "2.2.1"]
 }

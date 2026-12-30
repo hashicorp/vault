@@ -91,7 +91,7 @@ func (r *SyncModReq) Run(ctx context.Context) (*SyncModRes, error) {
 	diffOpts.StrictDiffReplace = r.DiffOpts.Replace && r.DiffOpts.StrictDiffReplace
 
 	// Compute what differs between A and B before mutating anything.
-	modDiff, af, bf, err := DiffModFiles(r.A, r.B, &diffOpts)
+	modDiff, _, af, bf, err := DiffModFiles(r.A, r.B, &diffOpts)
 	if err != nil {
 		res.Err = fmt.Errorf("diffing %s and %s: %w", r.A.Name, r.B.Name, err)
 		res.Error = res.Err.Error()

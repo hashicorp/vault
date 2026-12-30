@@ -25,9 +25,9 @@ import (
 	credUserpass "github.com/hashicorp/vault/builtin/credential/userpass"
 	"github.com/hashicorp/vault/helper/activationflags"
 	"github.com/hashicorp/vault/helper/identity"
-	"github.com/hashicorp/vault/helper/namespace"
 	"github.com/hashicorp/vault/helper/storagepacker"
 	"github.com/hashicorp/vault/helper/testhelpers/corehelpers"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/sdk/physical"
 	"github.com/hashicorp/vault/sdk/physical/inmem"
@@ -1910,6 +1910,18 @@ func TestIdentityStoreLoadingDuplicateReporting(t *testing.T) {
 	stopCapture()
 
 	require.NoError(t, err)
+
+	// After a duplicate-triggered reload, the store must stay in case-sensitive
+	// mode but go back to the original errorResolver instead of keeping the
+	// duplicateReportingErrorResolver installed.
+	c.identityStore.lock.RLock()
+	resolverAfterLoad := c.identityStore.conflictResolver
+	caseSensitiveNames := c.identityStore.disableLowerCasedNames
+	c.identityStore.lock.RUnlock()
+
+	require.True(t, caseSensitiveNames, "duplicate load must preserve case-sensitive names")
+	require.IsType(t, &errorResolver{}, resolverAfterLoad,
+		"load-only duplicate reporter must not remain installed for runtime upserts")
 
 	// Identity store should be loaded now. Check it's contents.
 

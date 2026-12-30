@@ -5,7 +5,6 @@
 
 import Ember from 'ember';
 import { task, timeout } from 'ember-concurrency';
-import { getOwner } from '@ember/owner';
 import { computed } from '@ember/object';
 import { alias } from '@ember/object/computed';
 import Service, { inject as service } from '@ember/service';
@@ -23,10 +22,10 @@ const ROOT_PREFIX = '_root_';
 export { TOKEN_SEPARATOR, TOKEN_PREFIX, ROOT_PREFIX };
 
 export default Service.extend({
+  api: service(),
   permissions: service(),
   currentCluster: service(),
   router: service(),
-  store: service(),
   namespaceService: service('namespace'),
 
   IDLE_TIMEOUT: 3 * 60e3,
@@ -98,9 +97,12 @@ export default Service.extend({
   }),
 
   // returns the key for the token to use
+  // When several sessions exist for the cluster, the most recent login wins so a stale entry can't shadow it.
   currentTokenName: computed('activeClusterId', 'tokens', 'tokens.[]', function () {
     const regex = new RegExp(this.activeClusterId);
-    return this.tokens.find((key) => regex.test(key));
+    const matches = this.tokens.filter((key) => regex.test(key));
+    const loggedInAt = (key) => this.getTokenData(key)?.loggedInAt || 0;
+    return matches.reduce((newest, key) => (loggedInAt(key) > loggedInAt(newest) ? key : newest), matches[0]);
   }),
 
   currentToken: computed('currentTokenName', function () {
@@ -122,10 +124,6 @@ export default Service.extend({
   init() {
     this._super(...arguments);
     this.checkForRootToken();
-  },
-
-  clusterAdapter() {
-    return getOwner(this).lookup('adapter:cluster');
   },
 
   generateTokenName({ backend, clusterId }, policies) {
@@ -201,12 +199,6 @@ export default Service.extend({
     return this.ajax(url, 'POST', { namespace });
   },
 
-  async lookupSelf(token) {
-    return this.store
-      .adapterFor('application')
-      .ajax('/v1/auth/token/lookup-self', 'GET', { headers: { 'X-Vault-Token': token } });
-  },
-
   revokeCurrentToken() {
     const namespace = this.authData.userRootNamespace;
     const url = '/v1/auth/token/revoke-self';
@@ -280,6 +272,7 @@ export default Service.extend({
       renewable,
       token,
       userRootNamespace,
+      loggedInAt: this.now(),
       // Only include namespacePath if it exists
       ...(namespacePath && { namespacePath }),
     };
@@ -296,6 +289,8 @@ export default Service.extend({
 
     // Set token name and store data
     const tokenName = this.generateTokenName({ backend: authMethodType, clusterId }, policies);
+    // A cluster has one active session, so drop leftovers from earlier logins that could shadow this one
+    this.clearClusterSessions(tokenName);
     this.set('tokens', addToArray(this.tokens, tokenName));
     this.setTokenData(tokenName, persistedTokenData);
     return resolve({
@@ -309,7 +304,7 @@ export default Service.extend({
     // Only lookup if we're missing displayName or namespacePath in a non-root namespace
     if (!displayName || (!namespacePath && hasNamespace)) {
       try {
-        const { data } = await this.lookupSelf(token);
+        const { data } = await this.api.auth.tokenLookUpSelf(this.api.buildHeaders({ token }));
         return {
           displayName: displayName || data?.display_name,
           namespacePath: namespacePath || data?.namespace_path,
@@ -440,9 +435,27 @@ export default Service.extend({
     return {};
   },
 
+  async mfaValidate({ mfa_request_id, mfa_constraints }) {
+    const mfa_payload = mfa_constraints.reduce((obj, { selectedMethod, passcode }) => {
+      let payload = [];
+      if (passcode) {
+        // duo requires passcode= prepended to the actual passcode
+        // this isn't a great UX so we add it behind the scenes to fulfill the requirement
+        // check if user added passcode= to avoid duplication
+        payload =
+          selectedMethod.type === 'duo' && !passcode.includes('passcode=')
+            ? [`passcode=${passcode}`]
+            : [passcode];
+      }
+      obj[selectedMethod.id] = payload;
+      return obj;
+    }, {});
+    return this.api.sys.mfaValidate({ mfa_request_id, mfa_payload });
+  },
+
   async totpValidate({ clusterId, mfaRequirement, authMethodType, authMountPath }) {
     // mfa/validate consistently returns data inside the "auth" key
-    const { auth } = await this.clusterAdapter().mfaValidate(mfaRequirement);
+    const { auth } = await this.mfaValidate(mfaRequirement);
     const normalizedAuthData = this.normalizeAuthData(auth, { authMethodType, authMountPath });
     return this.authSuccess(clusterId, normalizedAuthData);
   },
@@ -473,6 +486,13 @@ export default Service.extend({
     const tokenNames = this.tokens.without(tokenName);
     this.removeTokenData(tokenName);
     this.set('tokens', tokenNames);
+  },
+
+  // Removes every stored session for the active cluster except `keep`. Used on the login route, which is only
+  // reachable without a usable token, and on successful login, so leftovers can't shadow the new session.
+  clearClusterSessions(keep) {
+    const suffix = `${TOKEN_SEPARATOR}${this.activeClusterId}`;
+    this.tokens.filter((key) => key.endsWith(suffix) && key !== keep).forEach((key) => this.deleteToken(key));
   },
 
   // Depending on where auth happens (mfa/validate, renew-self or the method's login) the auth data

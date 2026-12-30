@@ -17,7 +17,7 @@ import (
 	"github.com/hashicorp/vault/sdk/helper/policyutil"
 	thstepwise "github.com/hashicorp/vault/sdk/helper/testhelpers/stepwise"
 	thutils "github.com/hashicorp/vault/sdk/helper/testhelpers/utils"
-	"github.com/okta/okta-sdk-golang/v5/okta"
+	"github.com/okta/okta-sdk-golang/v6/okta"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,8 +169,8 @@ func createOktaGroups(t *testing.T, username string, token string, org string) [
 
 		var groupID string
 		if len(groups) == 0 {
-			group, _, err := client.GroupAPI.CreateGroup(ctx).Group(okta.Group{
-				Profile: &okta.GroupProfile{
+			group, _, err := client.GroupAPI.AddGroup(ctx).Group(okta.AddGroupRequest{
+				Profile: &okta.OktaUserGroupProfile{
 					Name: okta.PtrString(fmt.Sprintf("TestGroup%d", i)),
 				},
 			}).Execute()

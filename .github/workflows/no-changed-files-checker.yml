@@ -1,0 +1,44 @@
+# Copyright IBM Corp. 2026
+# SPDX-License-Identifier: BUSL-1.1
+
+# This workflow fails when a PR has no changed files, unless it has the
+# 'pr/no-changed-files' label. It prevents accidentally merging no-op PRs, such as
+# failed backports. Release build PRs get the label when they're created.
+
+name: Check Changed Files
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Runs on PRs to main and release branches
+    branches:
+      - main
+      - release/**
+      - ce/**
+
+jobs:
+  no-changed-files-check:
+    # Skipped, which counts as passing, when the override label is applied
+    if: ${{ (github.repository == 'hashicorp/vault' || github.repository == 'hashicorp/vault-enterprise')
+      && !contains(github.event.pull_request.labels.*.name, 'pr/no-changed-files') }}
+    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check for changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          # Read the live PR state rather than the event payload so re-runs aren't stale.
+          pr=$(gh pr view "$PR_URL" --json changedFiles,labels)
+          if jq -e '.labels | any(.name == "pr/no-changed-files")' <<< "$pr" > /dev/null; then
+            echo "The pr/no-changed-files label is applied."
+            exit 0
+          fi
+          changed_files=$(jq -r '.changedFiles' <<< "$pr")
+          if [[ "$changed_files" == "0" ]]; then
+            echo "::error title=No changed files::This pull request has no changed files. If that is intended, add the 'pr/no-changed-files' label."
+            exit 1
+          fi
+          echo "This pull request has ${changed_files} changed file(s)."

@@ -4,6 +4,7 @@
 package vault
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -44,16 +45,16 @@ import (
 	kv "github.com/hashicorp/vault-plugin-secrets-kv"
 	"github.com/hashicorp/vault/api"
 	"github.com/hashicorp/vault/audit"
-	"github.com/hashicorp/vault/command/server"
 	"github.com/hashicorp/vault/helper/activationflags"
 	"github.com/hashicorp/vault/helper/cache"
 	"github.com/hashicorp/vault/helper/identity/mfa"
 	"github.com/hashicorp/vault/helper/locking"
-	"github.com/hashicorp/vault/helper/metricsutil"
-	"github.com/hashicorp/vault/helper/namespace"
-	"github.com/hashicorp/vault/helper/osutil"
+	server "github.com/hashicorp/vault/helper/serverconfig"
 	"github.com/hashicorp/vault/helper/trace"
 	"github.com/hashicorp/vault/internalshared/configutil"
+	"github.com/hashicorp/vault/internalshared/metricsutil"
+	"github.com/hashicorp/vault/internalshared/namespace"
+	"github.com/hashicorp/vault/internalshared/osutil"
 	"github.com/hashicorp/vault/physical/raft"
 	"github.com/hashicorp/vault/sdk/helper/certutil"
 	"github.com/hashicorp/vault/sdk/helper/consts"
@@ -119,6 +120,14 @@ const (
 	// defaultMFAAuthResponseTTL is the default duration that Vault caches the
 	// MfaAuthResponse when the value is not specified in the server config
 	defaultMFAAuthResponseTTL = 300 * time.Second
+
+	// maxPendingMFAPerEntity, maxPendingMFAPerSourceIP and maxPendingMFAGlobal
+	// cap the number of live (unexpired) pending MFA entries per entity, per
+	// source IP and across the whole queue. They are hard-coded for now;
+	// making them configurable is planned as a follow-up.
+	maxPendingMFAPerEntity   = 100
+	maxPendingMFAPerSourceIP = 1000
+	maxPendingMFAGlobal      = 100000
 
 	// defaultMaxTOTPValidateAttempts is the default value for the number
 	// of failed attempts to validate a request subject to TOTP MFA. If the
@@ -309,9 +318,6 @@ type Core struct {
 	// serviceRegistration is the ServiceRegistration network
 	serviceRegistration sr.ServiceRegistration
 
-	// hcpLinkStatus is a string describing the status of HCP link connection
-	hcpLinkStatus HCPLinkStatus
-
 	// underlyingPhysical will always point to the underlying backend
 	// implementation. This is an un-trusted backend with durable data
 	underlyingPhysical physical.Backend
@@ -425,6 +431,11 @@ type Core struct {
 	// out into the configured audit backends
 	auditBroker *audit.Broker
 
+	// auditConfigFailed is set to true when at least one audit device is configured but all
+	// failed to initialize (setupAudits returned errLoadAuditFailed, or invalidateAuditTable
+	// failed to enable a replicated device).
+	auditConfigFailed atomic.Bool
+
 	// auditedHeaders is used to configure which http headers
 	// can be output in the audit logs
 	auditedHeaders *audit.HeadersConfig
@@ -445,6 +456,9 @@ type Core struct {
 
 	// the rotation manager handles periodic rotation of credentials
 	rotationManager *RotationManager
+
+	// the healthCheck manager handles all health check operations
+	healthCheckManager *HealthCheckManager
 
 	// rollback manager is used to run rollbacks periodically
 	rollback *RollbackManager
@@ -485,7 +499,10 @@ type Core struct {
 	// inFlightReqMap is used to store info about in-flight requests
 	inFlightReqData *InFlightRequests
 
-	// mfaResponseAuthQueue is used to cache the auth response per request ID
+	// mfaResponseAuthQueue caches the first-factor auth response for each
+	// pending MFA login request. It is nil after teardownLoginMFA, so access it
+	// under mfaResponseAuthQueueLock via PopMFAResponseAuthByID and
+	// SaveMFAResponseAuth, which handle the nil case.
 	mfaResponseAuthQueue     *LoginMFAPriorityQueue
 	mfaResponseAuthQueueLock sync.Mutex
 
@@ -1278,11 +1295,6 @@ func CreateCore(conf *CoreConfig) (*Core, error) {
 	c.clusterAddr.Store(conf.ClusterAddr)
 	c.activeContextCancelFunc.Store(context.CancelFunc(nil))
 	atomic.StoreInt64(c.keyRotateGracePeriod, int64(2*time.Minute))
-
-	c.hcpLinkStatus = HCPLinkStatus{
-		lock:             sync.RWMutex{},
-		ConnectionStatus: "disconnected",
-	}
 
 	c.raftInfo.Store((*raftInformation)(nil))
 
@@ -2367,6 +2379,8 @@ func (c *Core) unsealInternal(ctx context.Context, masterKey []byte) error {
 		}
 
 		c.standby = false
+
+		c.entStartSecureHubConnect(ctx)
 	} else {
 		// Populate the metric sink cluster name from the barrier now that it is
 		// unsealed. This ensures standby nodes emit metrics with the correct
@@ -2375,6 +2389,15 @@ func (c *Core) unsealInternal(ctx context.Context, masterKey []byte) error {
 			// A warn is sufficient here since this is a best-effort enrichment of metric
 			// labels on a standby node. Aborting the unseal over this is unnecessary.
 			c.logger.Warn("failed to load cluster info for standby metrics", "error", err)
+		}
+
+		// Validate configured audit devices before entering the standby loop
+		// We also skip DR secondaries because they don't set up audit device until promotion
+		if !c.IsDRSecondary() {
+			err := c.validateAuditDevices(ctx)
+			if err != nil {
+				c.logger.Error("audit device validation failed; this node will remain a non-voter until the issue is resolved", "error", err)
+			}
 		}
 
 		// Go to standby mode, wait until we are active to unseal
@@ -2920,6 +2943,10 @@ func buildUnsealSetupFunctionSlice(c *Core, isActive bool) []func(context.Contex
 		func(ctx context.Context) error {
 			return c.EntSetupUIDefaultAuth(ctx)
 		},
+		func(_ context.Context) error {
+			c.EntSetupUIChecklistState()
+			return nil
+		},
 	}
 
 	// If this server is not part of a Disaster Recovery secondary cluster,
@@ -2949,10 +2976,13 @@ func buildUnsealSetupFunctionSlice(c *Core, isActive bool) []func(context.Contex
 			return c.migrateProfilesByIssuerIndex(ctx)
 		})
 		setupFunctions = append(setupFunctions, func(ctx context.Context) error {
-			return c.populateIssuerNamespacesIndex(ctx)
+			return c.setupOAuthResourceServerConfigManager(ctx)
 		})
 		setupFunctions = append(setupFunctions, func(_ context.Context) error {
 			return c.startRotation()
+		})
+		setupFunctions = append(setupFunctions, func(ctx context.Context) error {
+			return c.setupHealthCheckManager()
 		})
 		setupFunctions = append(setupFunctions, c.loadAudits)
 		setupFunctions = append(setupFunctions, c.setupAuditedHeadersConfig)
@@ -2961,6 +2991,7 @@ func buildUnsealSetupFunctionSlice(c *Core, isActive bool) []func(context.Contex
 			if c.identityStore == nil {
 				return nil
 			}
+			c.identityStore.startEntityMetadataLoad(ctx)
 			return c.identityStore.loadArtifacts(ctx, isActive)
 		})
 		setupFunctions = append(setupFunctions, func(ctx context.Context) error {
@@ -2975,11 +3006,15 @@ func buildUnsealSetupFunctionSlice(c *Core, isActive bool) []func(context.Contex
 		setupFunctions = append(setupFunctions, func(ctx context.Context) error {
 			return c.EntSetupUIDefaultAuth(ctx)
 		})
+		setupFunctions = append(setupFunctions, func(_ context.Context) error {
+			c.EntSetupUIChecklistState()
+			return nil
+		})
 		setupFunctions = append(setupFunctions, func(ctx context.Context) error {
 			if c.agentRegistry == nil {
 				return nil
 			}
-			return c.agentRegistry.loadRegistrations(ctx, isActive)
+			return c.agentRegistry.loadArtifacts(ctx, isActive)
 		})
 	}
 
@@ -3185,6 +3220,7 @@ func (c *Core) postUnseal(ctx context.Context, unsealer UnsealStrategy) (retErr 
 		// starts, which happens in the post-unseal functions above.
 		sysActivityLogReporting(c.systemBackend)
 	}
+
 	c.logger.Info("post-unseal setup complete")
 	return nil
 }
@@ -3236,9 +3272,13 @@ func (c *Core) preSeal() error {
 	// Clear any pending funcs
 	c.postUnsealFuncs = nil
 
-	// Clear any rekey progress
+	// Clear any rekey progress. rekeyLock guards these fields against
+	// concurrent readers such as the secure hub cluster state worker, which is
+	// not stopped until entPreSeal runs.
+	c.rekeyLock.Lock()
 	c.barrierRekeyConfig = nil
 	c.recoveryRekeyConfig = nil
+	c.rekeyLock.Unlock()
 
 	if c.metricsCh != nil {
 		close(c.metricsCh)
@@ -3292,6 +3332,7 @@ func (c *Core) preSeal() error {
 	}
 
 	if c.identityStore != nil {
+		c.identityStore.stopEntityMetadataLoad()
 		c.identityStore.stopSCIMDeletingClientCleanup()
 	}
 
@@ -4287,6 +4328,14 @@ type MFACachedAuthResponse struct {
 	SelfEnrollmentMFASecret *selfEnrollmentPendingMFASecret
 }
 
+// isExpired reports whether the cached first-factor authentication has outlived
+// ttl at the given time. An entry is expired at exactly TimeOfStorage + ttl. A
+// zero TimeOfStorage is treated as expired, so an entry that was never given a
+// storage time is rejected rather than accepted.
+func (r *MFACachedAuthResponse) isExpired(ttl time.Duration, now time.Time) bool {
+	return !now.Before(r.TimeOfStorage.Add(ttl))
+}
+
 // selfEnrollmentPendingMFASecret holds information about a TOTP Login MFA secret
 // that has been generated during a login request with self-enrollment enabled.
 // This secret is temporarily stored in memory until the user successfully
@@ -4300,6 +4349,9 @@ type selfEnrollmentPendingMFASecret struct {
 	Key string
 }
 
+// setupCachedMFAResponseAuth initializes the MFA auth response queue and
+// starts a goroutine that, every 5 seconds, removes expired entries in
+// bounded batches until the active context is cancelled.
 func (c *Core) setupCachedMFAResponseAuth() {
 	c.mfaResponseAuthQueueLock.Lock()
 	c.mfaResponseAuthQueue = NewLoginMFAPriorityQueue()
@@ -4488,20 +4540,52 @@ func (c *Core) runLockedUserEntryUpdatesForMountAccessor(ctx context.Context, mo
 	return lockedAliasesCount, nil
 }
 
-// PopMFAResponseAuthByID pops an item from the mfaResponseAuthQueue by ID
-// it returns the cached auth response or an error
+// PopMFAResponseAuthByID removes the entry with the given request ID from the
+// mfaResponseAuthQueue and returns the cached auth response. It returns
+// (nil, nil) if the queue is not initialized, the ID is not found, or the
+// entry has expired. The expiry check is needed because background cleanup
+// removes expired entries in bounded batches, so an expired entry can still be
+// in the queue. An expired entry is removed from the queue and not returned.
 func (c *Core) PopMFAResponseAuthByID(reqID string) (*MFACachedAuthResponse, error) {
 	c.mfaResponseAuthQueueLock.Lock()
 	defer c.mfaResponseAuthQueueLock.Unlock()
-	return c.mfaResponseAuthQueue.PopByKey(reqID)
+
+	if c.mfaResponseAuthQueue == nil {
+		return nil, nil
+	}
+
+	resp, err := c.mfaResponseAuthQueue.PopByKey(reqID)
+	if err != nil || resp == nil {
+		return nil, err
+	}
+
+	if resp.isExpired(defaultMFAAuthResponseTTL, time.Now()) {
+		return nil, nil
+	}
+	return resp, nil
 }
 
 // SaveMFAResponseAuth pushes an MFACachedAuthResponse to the mfaResponseAuthQueue.
-// it returns an error in case of failure
+// The per-entity, per-source-IP and global pending limits apply, including when
+// re-pushing an entry after a failed validation. A rejection returns an
+// *mfaPendingLimitError and increments the core.mfa.pending_rejected metric,
+// labeled with the scope that was full. It returns an error if the queue is not
+// initialized, for example after teardownLoginMFA has run, or if the push fails.
 func (c *Core) SaveMFAResponseAuth(respAuth *MFACachedAuthResponse) error {
 	c.mfaResponseAuthQueueLock.Lock()
 	defer c.mfaResponseAuthQueueLock.Unlock()
-	return c.mfaResponseAuthQueue.Push(respAuth)
+
+	if c.mfaResponseAuthQueue == nil {
+		return errors.New("login MFA response queue is not initialized")
+	}
+	err := c.mfaResponseAuthQueue.Push(respAuth)
+	var limitErr *mfaPendingLimitError
+	if errors.As(err, &limitErr) {
+		metrics.IncrCounterWithLabels([]string{"core", "mfa", "pending_rejected"}, 1,
+			[]metrics.Label{{Name: "scope", Value: limitErr.scope}})
+		c.Logger().Debug("rejected pending MFA entry: limit reached", "scope", limitErr.scope)
+	}
+	return err
 }
 
 type InFlightRequests struct {
@@ -4744,12 +4828,75 @@ func (c *Core) DetermineRoleFromLoginRequest(ctx context.Context, mountPoint str
 func (c *Core) DetermineRoleFromLoginRequestFromReader(ctx context.Context, mountPoint string, reader io.Reader, conn *logical.Connection, header http.Header) string {
 	c.authLock.RLock()
 	defer c.authLock.RUnlock()
-	data := make(map[string]interface{})
-	err := jsonutil.DecodeJSONFromReader(reader, &data)
-	if err != nil {
+
+	body, err := io.ReadAll(reader)
+	if err != nil || len(bytes.TrimSpace(body)) == 0 {
 		return ""
 	}
+
+	data := make(map[string]interface{})
+	jsonErr := jsonutil.DecodeJSONFromReader(bytes.NewReader(body), &data)
+	// We weren't able to decode the body as JSON, try parsing as form-data now.
+	if jsonErr != nil {
+		form, formErr := url.ParseQuery(string(body))
+		if formErr != nil {
+			return ""
+		}
+		data = make(map[string]interface{}, len(form))
+		for k, v := range form {
+			data[k] = strings.Join(v, ",")
+		}
+	}
 	return c.doResolveRoleLocked(ctx, mountPoint, data, conn, header)
+}
+
+// Vault credentials must be filtered independently of the header used to authenticate.
+func (c *Core) withoutVaultBearerTokens(ctx context.Context, header http.Header) http.Header {
+	authzHeaders := header["Authorization"]
+	filteredHeaders := make([]string, 0, len(authzHeaders))
+	lookupResults := make(map[string]bool)
+	for _, v := range authzHeaders {
+		scheme, token, ok := strings.Cut(v, " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") {
+			filteredHeaders = append(filteredHeaders, v)
+			continue
+		}
+
+		token = strings.TrimSpace(token)
+		switch {
+		case token == "":
+		case IsServiceToken(token), IsBatchToken(token):
+			continue
+		default:
+			strip, lookedUp := lookupResults[token]
+			if !lookedUp {
+				entry, err := c.LookupToken(ctx, token)
+				switch {
+				case errors.Is(err, logical.ErrInvalidRequest):
+					// Lookup reports rejected JWTs this way; the plugin may accept them.
+				case err != nil:
+					c.logger.Debug("withholding bearer credential from role resolution after token lookup failure")
+					strip = true
+				default:
+					strip = entry != nil || IsOAuthJwt(token)
+				}
+				lookupResults[token] = strip
+			}
+			if strip {
+				continue
+			}
+		}
+
+		filteredHeaders = append(filteredHeaders, v)
+	}
+
+	if len(filteredHeaders) == len(authzHeaders) {
+		return header
+	}
+
+	filtered := header.Clone()
+	filtered["Authorization"] = filteredHeaders
+	return filtered
 }
 
 // doResolveRoleLocked does a resolve role request on the matching backend.
@@ -4775,10 +4922,10 @@ func (c *Core) doResolveRoleLocked(ctx context.Context, mountPoint string, data 
 		Connection: conn,
 	}
 	if len(passthroughRequestHeaders) > 0 {
-		req.Headers = filteredHeaders(headers, passthroughRequestHeaders, deniedPassthroughRequestHeaders)
+		req.Headers = c.withoutVaultBearerTokens(ctx, filteredHeaders(headers, passthroughRequestHeaders, deniedPassthroughRequestHeaders))
 	}
 	resp, err := be.HandleRequest(ctx, req)
-	if err != nil || resp.Data["role"] == nil {
+	if err != nil || resp == nil || resp.Data == nil || resp.Data["role"] == nil {
 		return ""
 	}
 
@@ -4909,29 +5056,6 @@ func (c *Core) SetGroupPolicyApplicationMode(ctx context.Context, mode string) e
 		Key:   coreGroupPolicyApplicationPath,
 		Value: json,
 	})
-}
-
-type HCPLinkStatus struct {
-	lock             sync.RWMutex
-	ConnectionStatus string `json:"hcp_link_status,omitempty"`
-	ResourceIDOnHCP  string `json:"resource_ID_on_hcp,omitempty"`
-}
-
-func (c *Core) SetHCPLinkStatus(status, resourceID string) {
-	c.hcpLinkStatus.lock.Lock()
-	defer c.hcpLinkStatus.lock.Unlock()
-	c.hcpLinkStatus.ConnectionStatus = status
-	c.hcpLinkStatus.ResourceIDOnHCP = resourceID
-}
-
-func (c *Core) GetHCPLinkStatus() (string, string) {
-	c.hcpLinkStatus.lock.RLock()
-	defer c.hcpLinkStatus.lock.RUnlock()
-
-	status := c.hcpLinkStatus.ConnectionStatus
-	resourceID := c.hcpLinkStatus.ResourceIDOnHCP
-
-	return status, resourceID
 }
 
 // IsExperimentEnabled is true if the experiment is enabled in the core.

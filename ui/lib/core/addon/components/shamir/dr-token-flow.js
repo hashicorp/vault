@@ -17,7 +17,7 @@ import ShamirFlowComponent from './flow';
  * ```js
  * <Shamir::DrTokenFlow @action="generate-dr-operation-token" @onCancel={{this.closeModal}} />
  * ```
- * @param {string} action - required kebab-case-string which refers to an action within the cluster adapter
+ * @param {string} action - required kebab-case-string that selects the Shamir flow to run, e.g. "generate-dr-operation-token"
  * @param {function} onCancel - if provided, function will be triggered on Cancel
  */
 export default class ShamirDrTokenFlowComponent extends ShamirFlowComponent {
@@ -151,10 +151,14 @@ export default class ShamirDrTokenFlowComponent extends ShamirFlowComponent {
       // Only hide the primary token form if there were no errors
       this.askForPrimaryToken = false;
     } catch (e) {
-      if (e.httpStatus === 403) {
+      const { status, message } = await this.api.parseError(
+        e,
+        'An error occurred while validating the token'
+      );
+      if (status === 403) {
         this.errors = ['Invalid primary root token. Please check the token and try again.'];
       } else {
-        this.errors = [e.message || 'An error occurred while validating the token'];
+        this.errors = [message];
       }
     }
   }

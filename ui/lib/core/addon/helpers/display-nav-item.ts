@@ -10,7 +10,7 @@ import { getOwner, setOwner } from '@ember/owner';
 import type CurrentClusterService from 'vault/services/current-cluster';
 import type VersionService from 'vault/services/version';
 import type NamespaceService from 'vault/services/namespace';
-import type ClusterModel from 'vault/models/cluster';
+import type ClusterResource from 'vault/resources/cluster';
 import type PermissionsService from 'vault/services/permissions';
 import type FlagsService from 'vault/services/flags';
 
@@ -22,6 +22,7 @@ export enum RouteName {
   VAULT_USAGE = 'vault-usage',
   LICENSE = 'license',
   BILLING_DASHBOARD = 'billing-dashboard',
+  AGENT_REGISTRY = 'agent-registry',
 }
 
 export enum NavSection {
@@ -38,8 +39,16 @@ export default class NavBar extends Helper {
   @service declare readonly flags: FlagsService;
 
   compute([navItem]: string[]) {
-    const { SECRETS_RECOVERY, SEAL, REPLICATION, VAULT_USAGE, LICENSE, SECRETS_SYNC, BILLING_DASHBOARD } =
-      RouteName;
+    const {
+      SECRETS_RECOVERY,
+      SEAL,
+      REPLICATION,
+      VAULT_USAGE,
+      LICENSE,
+      SECRETS_SYNC,
+      BILLING_DASHBOARD,
+      AGENT_REGISTRY,
+    } = RouteName;
     const { RESILIENCE_AND_RECOVERY, REPORTING, CLIENT_COUNT } = NavSection;
 
     switch (navItem) {
@@ -68,13 +77,16 @@ export default class NavBar extends Helper {
         return this.supportsReplication;
       case RESILIENCE_AND_RECOVERY:
         return this.supportsSnapshots || this.canSeal || this.supportsReplication;
+      // agentic security nav items
+      case AGENT_REGISTRY:
+        return this.supportsAgentRegistry;
       default:
         return true;
     }
   }
 
   get cluster() {
-    return this.currentCluster.cluster as ClusterModel | null;
+    return this.currentCluster.cluster as ClusterResource | null;
   }
 
   get hasChrootNamespace() {
@@ -104,7 +116,10 @@ export default class NavBar extends Helper {
   }
 
   get supportsSnapshots() {
-    return (this.cluster && !this.cluster?.dr?.isSecondary) || !this.flags.isHvdManaged;
+    return (
+      (this.cluster && !this.cluster?.dr?.isSecondary && !this.namespace.inHvdAdminNamespace) ||
+      !this.flags.isHvdManaged
+    );
   }
 
   get canAccessVaultUsageDashboard() {
@@ -166,6 +181,11 @@ export default class NavBar extends Helper {
       isCorrectNamespace &&
       this.permissions.hasNavPermission('billing', 'overview')
     );
+  }
+
+  // Agent Registry is available only when the license includes platform-standard or agentic-iam.
+  get supportsAgentRegistry() {
+    return this.version.isEnterprise && this.version.hasAgenticIam;
   }
 }
 

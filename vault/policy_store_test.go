@@ -11,7 +11,8 @@ import (
 	"testing"
 
 	log "github.com/hashicorp/go-hclog"
-	"github.com/hashicorp/vault/helper/namespace"
+	"github.com/hashicorp/vault/helper/identity"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/require"
 )
@@ -39,8 +40,8 @@ func mockPolicyWithCore(t *testing.T, disableCache bool) (*Core, *PolicyStore) {
 	conf := &CoreConfig{
 		DisableCache: disableCache,
 	}
-	// ignore-vault-test-core-usage
-	core, _, _ := TestCoreUnsealedWithConfig(t, conf)
+	cluster := NewTestCluster(t, conf, nil)
+	core := cluster.Cores[0].Core
 	ps := core.policyStore
 
 	return core, ps
@@ -54,6 +55,61 @@ func TestPolicyStore_Root(t *testing.T) {
 		ps := core.policyStore
 		testPolicyRoot(t, ps, namespace.RootNamespace, true)
 	})
+}
+
+// TestIsReservedRootPolicy verifies root-policy alias detection for reserved
+// root names and confirms non-equivalent names are not treated as root.
+func TestIsReservedRootPolicy(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		policyName string
+		reserved   bool
+		alias      bool
+	}{
+		{name: "root", policyName: "root", reserved: true, alias: false},
+		{name: "root-uppercase", policyName: "ROOT", reserved: true, alias: false},
+		{name: "root-surrounding-space", policyName: " root ", reserved: true, alias: false},
+		{name: "dot-root", policyName: "./root", reserved: true, alias: true},
+		{name: "dot-dot-root", policyName: "././root", reserved: true, alias: true},
+		{name: "single-traversal", policyName: "a/../root", reserved: true, alias: true},
+		{name: "double-traversal", policyName: "a/b/../../root", reserved: true, alias: true},
+		{name: "leading-slash", policyName: "/root", reserved: true, alias: true},
+		{name: "double-leading-slash", policyName: "//root", reserved: true, alias: true},
+		{name: "slash-dot-root", policyName: "/./root", reserved: true, alias: true},
+		{name: "trailing-dot-segment", policyName: "root/.", reserved: true, alias: true},
+		{name: "root-parent-root", policyName: "root/../root", reserved: true, alias: true},
+		{name: "mixed-case-alias", policyName: "./RoOt", reserved: true, alias: true},
+		{name: "surrounding-space-alias", policyName: " ./root ", reserved: true, alias: true},
+		{name: "whitespace-and-case", policyName: " \t./RoOt\n ", reserved: true, alias: true},
+		{name: "empty", policyName: "", reserved: false, alias: false},
+		{name: "whitespace-only", policyName: " \t\n ", reserved: false, alias: false},
+		{name: "root2", policyName: "root2", reserved: false, alias: false},
+		{name: "myroot", policyName: "myroot", reserved: false, alias: false},
+		{name: "root-policy", policyName: "root-policy", reserved: false, alias: false},
+		{name: "parent-traversal", policyName: "../root", reserved: true, alias: true},
+		{name: "absolute-parent-traversal", policyName: "/../root", reserved: true, alias: true},
+		{name: "root-parent", policyName: "root/..", reserved: false, alias: false},
+		{name: "root-parent-other", policyName: "root/../other", reserved: false, alias: false},
+		{name: "a-root", policyName: "a/root", reserved: false, alias: false},
+		{name: "root-child", policyName: "./root/child", reserved: false, alias: false},
+		{name: "dot", policyName: ".", reserved: false, alias: false},
+		{name: "slash", policyName: "/", reserved: false, alias: false},
+		{name: "dot-dot", policyName: "..", reserved: false, alias: false},
+		{name: "backslash-name", policyName: "root\\alias", reserved: false, alias: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reserved := isReservedRootPolicy(tc.policyName)
+			alias := isReservedRootPolicyAlias(tc.policyName)
+			require.Equal(t, tc.reserved, reserved)
+			require.Equal(t, tc.alias, alias)
+		})
+	}
 }
 
 func testPolicyRoot(t *testing.T, ps *PolicyStore, ns *namespace.Namespace, expectFound bool) {
@@ -345,6 +401,74 @@ func testPolicyStoreACL(t *testing.T, ps *PolicyStore, ns *namespace.Namespace) 
 	testLayeredACL(t, acl, ns)
 }
 
+// TestPolicyStore_CacheKeyDistinctPolicyNames verifies cache/index keys do not
+// collapse path-equivalent policy names.
+func TestPolicyStore_CacheKeyDistinctPolicyNames(t *testing.T) {
+	t.Parallel()
+
+	ps := &PolicyStore{}
+	rootKey := ps.cacheKey(namespace.RootNamespace, "root")
+	aliases := []string{
+		"./root",
+		"a/../root",
+		"/root",
+		"root/.",
+	}
+
+	for _, alias := range aliases {
+		aliasKey := ps.cacheKey(namespace.RootNamespace, ps.sanitizeName(alias))
+		require.NotEqual(t, rootKey, aliasKey)
+	}
+
+	otherNS := &namespace.Namespace{ID: "ns-different-root"}
+	require.NotEqual(t, rootKey, ps.cacheKey(otherNS, "root"))
+}
+
+// TestPolicyStore_RootAliasLookupDoesNotResolveRoot is a whitebox regression
+// test for cache collision behavior in PolicyStore. Assignment validation now
+// blocks alias creation at API boundaries, so reproducing warm/cold cache
+// behavior requires direct policy-store access from a real test cluster core.
+func TestPolicyStore_RootAliasLookupDoesNotResolveRoot(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		primeRoot bool
+	}{
+		{name: "cold-cache", primeRoot: false},
+		{name: "primed-cache", primeRoot: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cluster := NewTestCluster(t, &CoreConfig{}, &TestClusterOptions{NumCores: 1})
+			ps := cluster.Cores[0].policyStore
+			ctx := namespace.RootContext(context.Background())
+			alias := "./root"
+
+			if tc.primeRoot {
+				rootPolicy, err := ps.GetPolicy(ctx, "root", PolicyTypeToken)
+				require.NoError(t, err)
+				require.NotNil(t, rootPolicy)
+				require.Equal(t, "root", rootPolicy.Name)
+			}
+
+			aliasPolicy, err := ps.GetPolicy(ctx, alias, PolicyTypeToken)
+			require.NoError(t, err)
+			require.Nil(t, aliasPolicy)
+
+			acl, err := ps.ACL(ctx, nil, map[string][]string{
+				namespace.RootNamespaceID: {alias},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, acl)
+			require.False(t, acl.root)
+		})
+	}
+}
+
 func TestDefaultPolicy(t *testing.T) {
 	ctx := namespace.ContextWithNamespace(context.Background(), namespace.RootNamespace)
 
@@ -383,6 +507,37 @@ func TestDefaultPolicy(t *testing.T) {
 				t.Fatalf("Expected %v, got %v", tc.expectAllowed, result.Allowed)
 			}
 		})
+	}
+}
+
+// TestDefaultCeilingPolicy verifies that the default ceiling policy grants an
+// entity read access to its own registration under the "entity-id" path.
+func TestDefaultCeilingPolicy(t *testing.T) {
+	ctx := namespace.ContextWithNamespace(context.Background(), namespace.RootNamespace)
+
+	entity := &identity.Entity{ID: "abc-123"}
+
+	policy, err := parseACLPolicyWithTemplating(namespace.RootNamespace, defaultCeilingPolicy, true, entity, nil, parseACLPolicyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	acl, err := NewACL(ctx, []*Policy{policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := &logical.Request{
+		Operation: logical.ReadOperation,
+		Path:      "agent-registry/registration/entity-id/" + entity.ID,
+	}
+	if !acl.AllowOperation(ctx, request, false).Allowed {
+		t.Fatal("expected entity to be allowed to read its own registration")
+	}
+
+	request.Operation = logical.UpdateOperation
+	if acl.AllowOperation(ctx, request, false).Allowed {
+		t.Fatal("expected entity to be denied write access to its own registration")
 	}
 }
 
@@ -440,21 +595,21 @@ func TestPolicyStore_GetNonEGPPolicyType(t *testing.T) {
 		expectedErrorMessage string
 	}{
 		"happy-acl": {
-			policyStoreKey:   "1AbcD/policy1",
+			policyStoreKey:   "5:1AbcD:policy1",
 			policyStoreValue: PolicyTypeACL,
 			paramNamespace:   "1AbcD",
 			paramPolicyName:  "policy1",
 			paramPolicyType:  PolicyTypeACL,
 		},
 		"happy-rgp": {
-			policyStoreKey:   "1AbcD/policy1",
+			policyStoreKey:   "5:1AbcD:policy1",
 			policyStoreValue: PolicyTypeRGP,
 			paramNamespace:   "1AbcD",
 			paramPolicyName:  "policy1",
 			paramPolicyType:  PolicyTypeRGP,
 		},
 		"not-in-map-acl": {
-			policyStoreKey:       "2WxyZ/policy2",
+			policyStoreKey:       "5:2WxyZ:policy2",
 			policyStoreValue:     PolicyTypeACL,
 			paramNamespace:       "1AbcD",
 			paramPolicyName:      "policy1",
@@ -462,7 +617,7 @@ func TestPolicyStore_GetNonEGPPolicyType(t *testing.T) {
 			expectedErrorMessage: "policy does not exist in type map",
 		},
 		"not-in-map-rgp": {
-			policyStoreKey:       "2WxyZ/policy2",
+			policyStoreKey:       "5:2WxyZ:policy2",
 			policyStoreValue:     PolicyTypeRGP,
 			paramNamespace:       "1AbcD",
 			paramPolicyName:      "policy1",
@@ -470,12 +625,12 @@ func TestPolicyStore_GetNonEGPPolicyType(t *testing.T) {
 			expectedErrorMessage: "policy does not exist in type map",
 		},
 		"unknown-policy-type": {
-			policyStoreKey:       "1AbcD/policy1",
+			policyStoreKey:       "5:1AbcD:policy1",
 			policyStoreValue:     7,
 			paramNamespace:       "1AbcD",
 			paramPolicyName:      "policy1",
 			isErrorExpected:      true,
-			expectedErrorMessage: "unknown policy type for: 1AbcD/policy1",
+			expectedErrorMessage: "unknown policy type for: 5:1AbcD:policy1",
 		},
 	}
 
@@ -503,10 +658,221 @@ func TestPolicyStore_GetNonEGPPolicyType(t *testing.T) {
 	}
 }
 
-// TestPolicyStore_DuplicateAttributes checks the behaviour of the policyStore.ACL method when it finds a templated
-// policy with duplicate attributes
+// TestPolicyStore_CacheKey_DoesNotNormalizeTraversalLikeNames verifies that
+// policy cache keys preserve traversal-like policy names and are never path-normalized.
+func TestPolicyStore_CacheKey_DoesNotNormalizeTraversalLikeNames(t *testing.T) {
+	t.Parallel()
+
+	key := policyCacheKey("root", "../child/admin")
+	require.Equal(t, "4:root:../child/admin", key)
+}
+
+// TestPolicyStore_CacheKey_NoCollisionsForTraversalLikeSiblingAndRoot verifies
+// sibling/root traversal-like names cannot collide with valid root keys.
+func TestPolicyStore_CacheKey_NoCollisionsForTraversalLikeSiblingAndRoot(t *testing.T) {
+	t.Parallel()
+
+	rootKey := policyCacheKey("root", "admin")
+	siblingAttemptKey := policyCacheKey("sibling", "../root/admin")
+	require.NotEqual(t, rootKey, siblingAttemptKey)
+}
+
+// TestPolicyStore_CacheKey_String_NoSeparatorAmbiguity verifies the rendered
+// cache key string is unambiguous even when namespace IDs and names contain
+// separators.
+func TestPolicyStore_CacheKey_String_NoSeparatorAmbiguity(t *testing.T) {
+	t.Parallel()
+
+	left := policyCacheKey("a", "b:c")
+	right := policyCacheKey("a:b", "c")
+	require.NotEqual(t, left, right)
+}
+
+// TestPolicyStore_GetNonEGPPolicyType_UsesSharedCacheKeyFormat verifies
+// GetNonEGPPolicyType only uses the shared key format and does not match
+// legacy path-joined keys.
+func TestPolicyStore_GetNonEGPPolicyType_UsesSharedCacheKeyFormat(t *testing.T) {
+	t.Parallel()
+
+	ps := new(PolicyStore)
+
+	ps.policyTypeMap.Store("root/dev", PolicyTypeACL)
+	policyType, err := ps.GetNonEGPPolicyType("root", "dev")
+	require.Error(t, err)
+	require.Nil(t, policyType)
+
+	key := policyCacheKey("root", "dev")
+	ps.policyTypeMap.Store(key, PolicyTypeACL)
+	policyType, err = ps.GetNonEGPPolicyType("root", "dev")
+	require.NoError(t, err)
+	require.NotNil(t, policyType)
+	require.Equal(t, PolicyTypeACL, *policyType)
+}
+
+// TestPolicyStore_SetPolicyWithRequest_PolicyNameValidation verifies direct
+// policy creation rejects invalid policy names before storage.
+func TestPolicyStore_SetPolicyWithRequest_PolicyNameValidation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		policy string
+	}{
+		{name: "traversal-like", policy: "../team/read"},
+		{name: "parent in middle", policy: "team/../read"},
+		{name: "dot", policy: "."},
+		{name: "dot segment in middle", policy: "team/./read"},
+		{name: "empty canonical", policy: "   "},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := new(PolicyStore)
+
+			p := &Policy{
+				Name:      tc.policy,
+				Raw:       aclPolicy,
+				Type:      PolicyTypeACL,
+				namespace: namespace.RootNamespace,
+			}
+			err := ps.SetPolicyWithRequest(context.Background(), p, nil)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "invalid policy name")
+		})
+	}
+}
+
+// TestPolicyStore_GetPolicy_DoesNotResolveInvalidNameFromCaches verifies that
+// invalid policy names are treated as unresolved before token/EGP cache lookup.
+func TestPolicyStore_GetPolicy_DoesNotResolveInvalidNameFromCaches(t *testing.T) {
+	t.Parallel()
+
+	cluster := NewTestCluster(t, nil, nil)
+	ps := cluster.Cores[0].Core.policyStore
+	ctx := namespace.RootContext(t.Context())
+
+	invalidPolicyName := "sibling/../admin"
+	invalidKey := policyCacheKey(namespace.RootNamespaceID, ps.sanitizeName(invalidPolicyName))
+	ps.policyTypeMap.Store(invalidKey, PolicyTypeRGP)
+
+	ps.tokenPoliciesLRU.Add(invalidKey, &Policy{
+		Name:      invalidPolicyName,
+		Type:      PolicyTypeRGP,
+		Raw:       `path "secret/data/forbidden" { capabilities = ["read"] }`,
+		namespace: namespace.RootNamespace,
+	})
+	policy, err := ps.GetPolicy(ctx, invalidPolicyName, PolicyTypeToken)
+	require.NoError(t, err)
+	require.Nil(t, policy)
+
+	ps.egpLRU.Add(invalidKey, &Policy{
+		Name:      invalidPolicyName,
+		Type:      PolicyTypeEGP,
+		Raw:       `main = "rule"`,
+		namespace: namespace.RootNamespace,
+	})
+	policy, err = ps.GetPolicy(ctx, invalidPolicyName, PolicyTypeEGP)
+	require.NoError(t, err)
+	require.Nil(t, policy)
+
+	policyType, err := ps.GetNonEGPPolicyType(namespace.RootNamespaceID, invalidPolicyName)
+	require.ErrorIs(t, err, ErrPolicyNotExistInTypeMap)
+	require.Nil(t, policyType)
+}
+
+// TestPolicyStore_ACL_SkipsLegacyInvalidPolicyNames verifies ACL construction
+// ignores invalid legacy policy references even when they exist in storage,
+// policyTypeMap, and cache.
+func TestPolicyStore_ACL_SkipsLegacyInvalidPolicyNames(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name              string
+		invalidPolicyName string
+		primeCache        bool
+	}{
+		{
+			name:              "cached sibling target",
+			invalidPolicyName: "sibling/./admin",
+			primeCache:        true,
+		},
+		{
+			name:              "uncached root target",
+			invalidPolicyName: "root/./admin",
+			primeCache:        false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ps := mockPolicyWithCore(t, false)
+			ctx := namespace.RootContext(context.Background())
+
+			validPolicy, err := ParseACLPolicy(namespace.RootNamespace, `
+path "secret/data/allowed" {
+	capabilities = ["read"]
+}
+`, WithDenySlashInTemplatedPaths(false))
+			require.NoError(t, err)
+			validPolicy.Name = "legacy-valid-acl"
+			validPolicy.namespace = namespace.RootNamespace
+			require.NoError(t, ps.SetPolicy(ctx, validPolicy))
+
+			legacyInvalidPolicy, err := ParseACLPolicy(namespace.RootNamespace, `
+path "secret/data/forbidden" {
+	capabilities = ["read"]
+}
+`, WithDenySlashInTemplatedPaths(false))
+			require.NoError(t, err)
+			legacyInvalidPolicy.Name = tc.invalidPolicyName
+			legacyInvalidPolicy.namespace = namespace.RootNamespace
+			require.NoError(t, ps.setPolicyInternal(ctx, legacyInvalidPolicy, nil))
+
+			invalidKey := policyCacheKey(namespace.RootNamespaceID, ps.sanitizeName(tc.invalidPolicyName))
+			_, found := ps.policyTypeMap.Load(invalidKey)
+			require.True(t, found)
+			storedEntry, err := ps.getACLView(namespace.RootNamespace).Get(ctx, tc.invalidPolicyName)
+			require.NoError(t, err)
+			require.NotNil(t, storedEntry)
+
+			if !tc.primeCache {
+				ps.tokenPoliciesLRU.Remove(invalidKey)
+			}
+
+			acl, err := ps.ACL(ctx, nil, map[string][]string{
+				namespace.RootNamespaceID: {"legacy-valid-acl", tc.invalidPolicyName},
+			})
+			require.NoError(t, err)
+
+			allowed := acl.AllowOperation(ctx, &logical.Request{
+				Path:      "secret/data/allowed",
+				Operation: logical.ReadOperation,
+			}, false)
+			require.True(t, allowed.Allowed)
+
+			forbidden := acl.AllowOperation(ctx, &logical.Request{
+				Path:      "secret/data/forbidden",
+				Operation: logical.ReadOperation,
+			}, false)
+			require.False(t, forbidden.Allowed)
+		})
+	}
+}
+
+// TestPolicyStore_DuplicateAttributes checks that the policyStore.ACL method rejects templated
+// policies with duplicate attributes. The VAULT_ALLOW_PENDING_REMOVAL_DUPLICATE_HCL_ATTRIBUTES
+// environment variable has been removed, so duplicate attributes now always fail.
 func TestPolicyStore_DuplicateAttributes(t *testing.T) {
-	core, _, _ := TestCoreUnsealed(t)
+	logMu := &sync.Mutex{}
+	logOut := new(bytes.Buffer)
+	conf := &CoreConfig{
+		Logger: log.New(&log.LoggerOptions{
+			Mutex:  logMu,
+			Level:  log.Warn,
+			Output: logOut,
+		}),
+	}
+	core, _, _ := TestCoreUnsealedWithConfig(t, conf)
 	ps := core.policyStore
 
 	dupAttrPolicy := aclPolicy + `
@@ -528,6 +894,7 @@ path "foo" {
 	err := ps.SetPolicy(ctx, policy)
 	require.NoError(t, err)
 
+	// Duplicate attributes should always fail now
 	_, err = ps.ACL(ctx, nil, map[string][]string{namespace.RootNamespace.ID: {"dev", "ops"}})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "error parsing templated policy \"dev\": failed to parse policy: The argument \"capabilities\" at 61:2 was already set. Each argument can only be defined once")
@@ -593,7 +960,6 @@ path "foo" {
 					Output: logOut,
 				}),
 			}
-			// ignore-vault-test-core-usage
 			core, _, _ := TestCoreUnsealedWithConfig(t, conf)
 			syncedLog := &syncedBuffer{
 				mu:  logMu,

@@ -36,7 +36,7 @@ export default class VaultClusterAccessMethodRoute extends Route {
       });
     } else {
       // throw a 404 if the path doesn't match any of the fetched methods
-      throw { httpStatus: 404, path };
+      throw { status: 404, path };
     }
   }
 }

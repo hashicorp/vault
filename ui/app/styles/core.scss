@@ -59,7 +59,6 @@
 @use 'components/checklist-widget';
 @use 'components/console-ui-panel';
 @use 'components/control-group';
-@use 'components/doc-link';
 @use 'components/env-banner';
 @use 'components/explore-vault';
 @use 'components/form-section';
@@ -68,6 +67,7 @@
 @use 'components/info-table-row';
 @use 'components/kmip-role-edit';
 @use 'components/known-secondaries-card.scss';
+@use 'components/kv-version-dropdown.scss';
 @use 'components/linked-block';
 @use 'components/list-item-row';
 @use 'components/loader';
@@ -78,13 +78,11 @@
 @use 'components/overview-card';
 @use 'components/page-header-old';
 @use 'components/popup-menu';
-@use 'components/radio-card';
 @use 'components/radial-progress';
 @use 'components/raft-join';
 @use 'components/read-more';
 @use 'components/regex-validator';
 @use 'components/replication-dashboard';
-@use 'components/replication-page';
 @use 'components/replication-summary';
 @use 'components/role-item';
 @use 'components/search-select';
@@ -115,3 +113,7 @@
 @use 'components/usage-reporting/views/dashboard';
 @use 'components/vault-loading';
 @use 'components/wizard';
+
+// Theme
+@use 'theme/dark-mode/index' as dark-mode;
+@use 'theme/theme-fade.scss';

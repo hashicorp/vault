@@ -18,10 +18,10 @@ import (
 	"github.com/hashicorp/go-secure-stdlib/strutil"
 	"github.com/hashicorp/go-uuid"
 	"github.com/hashicorp/vault/builtin/plugin"
-	"github.com/hashicorp/vault/helper/metricsutil"
-	"github.com/hashicorp/vault/helper/namespace"
 	"github.com/hashicorp/vault/helper/pluginconsts"
 	"github.com/hashicorp/vault/helper/versions"
+	"github.com/hashicorp/vault/internalshared/metricsutil"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/helper/consts"
 	"github.com/hashicorp/vault/sdk/helper/jsonutil"
 	"github.com/hashicorp/vault/sdk/logical"
@@ -353,7 +353,6 @@ type MountEntry struct {
 	Tainted               bool              `json:"tainted,omitempty"`                 // Set as a Write-Ahead flag for unmount/remount
 	MountState            string            `json:"mount_state,omitempty"`             // The current mount state.  The only non-empty mount state right now is "unmounting"
 	NamespaceID           string            `json:"namespace_id"`
-
 	// namespace contains the populated namespace
 	namespace *namespace.Namespace
 
@@ -364,9 +363,10 @@ type MountEntry struct {
 	synthesizedConfigCache sync.Map
 
 	// version info
-	Version        string `json:"plugin_version,omitempty"`         // The configured semantic version of the mounted plugin, e.g. v1.2.3. May be overridden by a pinned version.
-	RunningVersion string `json:"running_plugin_version,omitempty"` // The semantic version of the currently running mounted plugin.
-	RunningSha256  string `json:"running_sha256,omitempty"`
+	Version         string `json:"plugin_version,omitempty"`         // The configured semantic version of the mounted plugin, e.g. v1.2.3. May be overridden by a pinned version.
+	RunningVersion  string `json:"running_plugin_version,omitempty"` // The semantic version of the currently running mounted plugin.
+	RunningSha256   string `json:"running_sha256,omitempty"`
+	NeedsSealRewrap bool   `json:"needs_seal_rewrap,omitempty"`
 }
 
 // MountConfig is used to hold settable options
@@ -1727,7 +1727,7 @@ func (c *Core) setupMounts(ctx context.Context) error {
 		// Mount the backend
 		err = c.router.Mount(backend, entry.Path, entry, view)
 		if err != nil {
-			c.logger.Error("failed to mount entry", "path", entry.Path, "error", err)
+			c.logger.Error("failed to mount entry", "path", entry.Path, "namespace_id", entry.NamespaceID, "error", err)
 			return errLoadMountsFailed
 		}
 
@@ -1737,12 +1737,13 @@ func (c *Core) setupMounts(ctx context.Context) error {
 			localEntry := entry
 			c.postUnsealFuncs = append(c.postUnsealFuncs, func() {
 				postUnsealLogger := c.logger.With("type", localEntry.Type, "version", localEntry.RunningVersion, "path", localEntry.Path)
+				// A skipped backend may later be recovered by a plugin reload.
+				if !strutil.StrListContains(singletonMounts, localEntry.Type) {
+					view.setReadOnlyErr(origReadOnlyErr)
+				}
 				if backend == nil {
 					postUnsealLogger.Error("skipping initialization for nil backend", "path", localEntry.Path)
 					return
-				}
-				if !strutil.StrListContains(singletonMounts, localEntry.Type) {
-					view.setReadOnlyErr(origReadOnlyErr)
 				}
 
 				nsActiveContext := namespace.ContextWithNamespace(c.activeContext, localEntry.Namespace())
@@ -1757,6 +1758,8 @@ func (c *Core) setupMounts(ctx context.Context) error {
 				if err != nil {
 					postUnsealLogger.Error("failed to initialize mount backend", "error", err)
 				}
+
+				c.postMountInitialize(localEntry, postUnsealLogger)
 			})
 		}
 
@@ -1801,7 +1804,22 @@ func (c *Core) unloadMounts(ctx context.Context) error {
 	c.mounts = nil
 	c.router.reset()
 	c.systemBarrierView = nil
+	c.agentRegistry = nil
 	return nil
+}
+
+// persistMountLocked persists the mount be it a secret or auth mount.  The mount table lock
+// must be held.
+func (c *Core) persistMountLocked(ctx context.Context, path string, mountEntry *MountEntry) error {
+	// Update the mount table
+	var err error
+	switch {
+	case strings.HasPrefix(path, "auth/"):
+		err = c.persistAuth(ctx, c.auth, &mountEntry.Local)
+	default:
+		err = c.persistMounts(ctx, c.mounts, &mountEntry.Local)
+	}
+	return err
 }
 
 // newLogicalBackend is used to create and configure a new logical backend by name.

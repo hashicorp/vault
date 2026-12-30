@@ -368,9 +368,9 @@ func (b *databaseBackend) connectionReadHandler() framework.OperationFunc {
 			config.PluginVersion = ""
 		}
 
-		delete(config.ConnectionDetails, "password")
-		delete(config.ConnectionDetails, "private_key")
-		delete(config.ConnectionDetails, "service_account_json")
+		for _, k := range writeOnlyConnectionDetails {
+			delete(config.ConnectionDetails, k)
+		}
 
 		resp := &logical.Response{}
 

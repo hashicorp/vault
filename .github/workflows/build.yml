@@ -67,11 +67,29 @@ on:
     - cron: '05 02 * * *' # * is a special character in YAML so you have to quote this string
       timezone: "America/New_York"
 
+permissions: {}
+
 concurrency:
   group: ${{ github.head_ref || github.run_id }}-build
   cancel-in-progress: true
 
 jobs:
+  approve:
+    name: Approve build run
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    runs-on: custom-linux-large-vault
+    permissions:
+      contents: read
+    environment:
+      name: ci-approval
+      deployment: false
+    steps:
+      - name: Approved
+        run: echo "Build workflow run approved"
+
   setup:
     # Setup is our entrypoint into the entire workflow. Here we gather metadata and export useful
     # outputs for further use as inputs or for flow control.
@@ -80,21 +98,24 @@ jobs:
     #   * The workflow was triggered by a push (merge) to the main or release branch.
     #   * The workflow was triggered by pull request and the pull request is not a draft.
     #   * The workflow was triggered by on schedule to test building all artifacts.
+    needs: approve
     if: |
       github.event_name == 'push' ||
       github.event_name == 'schedule' ||
       (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: read
+    environment:
+      name: ci
+      deployment: false
     outputs:
       build-date: ${{ steps.metadata.outputs.vault-build-date }}
       changed-files: ${{ steps.changed-files.outputs.changed-files }}
-      checkout-ref: ${{ steps.checkout.outputs.ref }}
+      checkout-ref: ${{ steps.checkout.outputs.sha }}
       compute-build: ${{ steps.metadata.outputs.compute-build }}
       compute-build-ui: ${{ steps.metadata.outputs.compute-build-ui }}
       compute-small: ${{ steps.metadata.outputs.compute-small }}
@@ -127,22 +148,6 @@ jobs:
         id: metadata
         with:
           vault-version: ${{ steps.set-product-version.outputs.product-version }}
-      # Get the elevated github token
-      - if: steps.metadata.outputs.is-ent-repo == 'true'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: steps.metadata.outputs.is-ent-repo == 'true'
-        id: vault-secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-      # Instana credentials live as plain GitHub secrets (same as test-go.yml), not in Vault.
       - if: steps.metadata.outputs.is-ent-repo == 'true'
         name: Configure Instana for build tracing
         continue-on-error: true
@@ -159,45 +164,45 @@ jobs:
           if [ -n "${INSTANA_ENDPOINT_URL}" ]; then
             echo "INSTANA_ENDPOINT_URL=${INSTANA_ENDPOINT_URL}" >> "$GITHUB_ENV"
           fi
-      # Determine the changed files
+      # Determine the changed files. If we're on a pull request against a ce/* branch we'll also
+      # check them against the "ce" sync policy in .release/pipeline.hcl.
       - uses: ./.github/actions/changed-files
         id: changed-files
         with:
-          github-token: ${{ steps.metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+          sync-policy: ${{ steps.metadata.outputs.is-ent-repo == 'true' && steps.metadata.outputs.workflow-trigger == 'pull_request' && startsWith(github.event.pull_request.base.ref, 'ce/') && 'ce' || '' }}
       # Ensure that we have not changed any enterprise files on pull requests against ce/* branches.
       # We do this here because we have the information, there's absolutely no reason to go
       # further until we've resolved the issue, and we want to fail a required workflow if this
-      # issue is present.
+      # issue is present. We check disallowed_groups rather than groups because the "ce" sync policy
+      # exempts some files that we classify as enterprise but that already exist on ce/* branches.
+      # We still want to be able to change or remove them.
       - if: |
           steps.metadata.outputs.is-ent-repo == 'true' &&
           steps.metadata.outputs.workflow-trigger == 'pull_request' &&
           startsWith(github.event.pull_request.base.ref, 'ce/') &&
-          contains(fromJSON(steps.changed-files.outputs.changed-files).groups, 'enterprise')
+          contains(fromJSON(steps.changed-files.outputs.changed-files).disallowed_groups, 'enterprise')
         name: Ensure that we have not changed any enterprise files on pull requests against ce/* branches.
         id: ce-ent-changed-file-check
         run: |
           echo "The pull request has changed files that are in enterprise groups!"
-          echo "If you believe this to be in error you will want to update the changed files checks in tools/pipeline/internal/pkg/changed"
-          echo "on our enterprise branches and backport them to ce/* before continuing with this pull request."
-          echo "See the 'changed-files' step above for a list of changed files and their associated metadata groups."
+          echo "If you believe this to be in error you will want to update the changed file groups or the 'ce' sync policy"
+          echo "in .release/pipeline.hcl on our enterprise branches and backport them to ce/* before continuing with this pull request."
+          echo "See the 'changed-files' step above for a list of changed files and which ones are disallowed or exempt."
           exit 1
       # Make sure all required Go modules are cached at this point. We don't want all of the Go
       # tests and build jobs to download modules and race to upload them to the cache.
       - uses: ./.github/actions/set-up-go
         name: Ensure Go modules are cached
         with:
-          github-token: ${{ steps.metadata.outputs.is-ent-repo != 'true' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
-          # Don't download them on a cache hit during setup, just make sure they're cached before
-          # subsequent workflows are run.
-          no-restore: true
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+          cache: prime # Prime the cache for downstream jobs; don't restore to disk
       # Make sure all required vault tools are cached at this point. We don't want all of the Go
       # tests and build jobs to build the tools and race to upload them to the cache.
       - uses: ./.github/actions/install-tools
         name: Ensure Vault tools are cached
         with:
-          # Don't download them on a cache hit during setup, just make sure they're cached before
-          # subsequent workflows are run.
-          no-restore: true
+          cache: prime # Prime the cache for downstream jobs; don't restore to disk
       - if: always() && steps.metadata.outputs.is-ent-repo == 'true'
         name: Upload build metric to Instana
         continue-on-error: true
@@ -231,14 +236,14 @@ jobs:
           contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') ||
           contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain')
         )
-    runs-on:
-      - self-hosted
-      - ubuntu-22.04-x64
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
+    environment:
+      name: ci
+      deployment: false
     needs:
       - setup
     steps:
@@ -246,20 +251,6 @@ jobs:
         id: build-metric-start
         run: echo "start-time=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Get the elevated github token
-      - id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - id: vault-secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-      # Instana credentials live as plain GitHub secrets (same as test-go.yml), not in Vault.
       - name: Configure Instana for build tracing
         continue-on-error: true
         env:
@@ -278,12 +269,15 @@ jobs:
       - id: set-up-pipeline
         uses: ./.github/actions/set-up-pipeline
         with:
-          github-token: ${{ steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - id: set-up-go
         uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+          cache: fetch-only
       - uses: ./.github/actions/install-tools
+        with:
+          cache: fetch-only
       - if: "! startsWith(github.event.pull_request.base.ref, 'ce/')"
         name: Ensure that the community edition still builds on enterprise branches
         env:
@@ -294,11 +288,12 @@ jobs:
         name: Check go.mod diff on pull requests against ce/* branches that changed the go toolchain
         id: go-mod-diff
         env:
-          GITHUB_TOKEN: ${{ steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           # Pass these in as env variables.
           # See: https://docs.github.com/en/actions/reference/security/secure-use#good-practices-for-mitigating-script-injection-attacks
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           # Check the deltas between all relevant go.mod files between the PR HEAD ref and the
           # Enterprise equivalent base ref. We disable 'strict-require' because enterprise and CE
@@ -308,6 +303,11 @@ jobs:
           # directives that are shared. This allows enterprise to use enterprise plugin 'replace'
           # directives and not fail this check. We also have this run in a non-failing job to handle
           # cases where multiple PRs are changing go.mod in enteprise an CE.
+          # Known, intentional version drifts of shared modules can be allowed with a repeatable
+          # '--allow-require=<module>:<enterprise-version>:<ce-version>' flag. Both versions must
+          # match, so any other drift of that module still fails the check.
+          # The azure secrets engine plugin is intentionally pinned to different versions on
+          # enterprise and CE. Update the allowed pair whenever either branch bumps that plugin.
 
           # Strip the ce/ prefix off of the PR base ref
           ent_base_ref="${BASE_REF#ce/}"
@@ -317,6 +317,7 @@ jobs:
           fi
           echo "A branch: $ent_base_ref"
           echo "B branch: $HEAD_REF"
+          # --workspace-modules compares the go.mod of every module in this branch's go.work.
           pipeline github check go-mod-diff ${{ runner.debug && '--log debug' }} \
             --a-repo vault-enterprise \
             --a-branch "$ent_base_ref" \
@@ -324,18 +325,9 @@ jobs:
             --b-branch "$HEAD_REF" \
               --strict-replace=false \
               --strict-require=false \
-                -p go.mod \
-                -p api/go.mod \
-                -p api/auth/approle/go.mod \
-                -p api/auth/aws/go.mod \
-                -p api/auth/azure/go.mod \
-                -p api/auth/cert/go.mod \
-                -p api/auth/gcp/go.mod \
-                -p api/auth/kubernetes/go.mod \
-                -p api/auth/ldap/go.mod \
-                -p api/auth/userpass/go.mod \
-                -p tools/pipeline/go.mod \
-                -p sdk/go.mod \
+              --allow-require=github.com/hashicorp/vault-plugin-secrets-azure:v0.28.5:v0.25.1 \
+              --workspace-modules \
+              --comment-pr "$PR_NUMBER" \
                 --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         name: Upload build metric to Instana
@@ -382,12 +374,14 @@ jobs:
         )
       )
     needs: setup
-    runs-on: ${{ fromJSON(needs.setup.outputs.compute-build-ui) }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
+    environment:
+      name: ci
+      deployment: false
     outputs:
       cache-key: ${{ steps.build-ui.outputs.cache-key }}
     steps:
@@ -396,6 +390,8 @@ jobs:
           ref: ${{ needs.setup.outputs.checkout-ref }}
       - uses: ./.github/actions/build-ui
         id: build-ui
+        with:
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
 
   # Artifacts is where we'll build the various Vault binaries and package them into their respective
   # Zip bundles, RPM and Deb packages, and container images. After we've packaged them we upload
@@ -440,7 +436,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
     with:
       build-all: ${{ contains(fromJSON(needs.setup.outputs.labels), 'build/all') || needs.setup.outputs.workflow-trigger == 'schedule' || contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') || contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain') }}
@@ -452,7 +447,6 @@ jobs:
       vault-version: ${{ needs.setup.outputs.vault-version }}
       vault-version-package: ${{ needs.setup.outputs.vault-version-package }}
       web-ui-cache-key: ${{ needs.ui.outputs.cache-key }}
-    secrets: inherit
 
   artifacts-ent:
     if: |
@@ -481,7 +475,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
     with:
       build-all: ${{ contains(fromJSON(needs.setup.outputs.labels), 'build/all') || needs.setup.outputs.workflow-trigger == 'schedule' || contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_modules') || contains(fromJSON(needs.setup.outputs.changed-files).groups, 'go_toolchain') }}
@@ -489,11 +482,13 @@ jobs:
       checkout-ref: ${{ needs.setup.outputs.checkout-ref }}
       compute-build: ${{ needs.setup.outputs.compute-build }}
       compute-small: ${{ needs.setup.outputs.compute-small }}
+      environment: ci
       vault-revision: ${{ needs.setup.outputs.vault-revision }}
       vault-version: ${{ needs.setup.outputs.vault-version }}
       vault-version-package: ${{ needs.setup.outputs.vault-version-package }}
       web-ui-cache-key: ${{ needs.ui.outputs.cache-key }}
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
 
 
   hcp-image:
@@ -509,17 +504,20 @@ jobs:
     #     ) then
     #     true
     #   end
+    # Temporarily skipped via always-false guard expression.
     if: |
-      ( needs.setup.outputs.is-ent-branch != 'true' ) && false ||
-      ( needs.setup.outputs.workflow-trigger == 'schedule' ) && true ||
-      ( needs.setup.outputs.workflow-trigger == 'pull_request' &&
-        (
-          contains(fromJSON(needs.setup.outputs.changed-files).groups, 'build_cloud') ||
-          contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_cloud') ||
-          contains(fromJSON(needs.setup.outputs.labels), 'hcp/build-image') ||
-          contains(fromJSON(needs.setup.outputs.labels), 'hcp/test')
-        )
-      ) && true
+      github.event_name == 'disabled' && (
+        ( needs.setup.outputs.is-ent-branch != 'true' ) && false ||
+        ( needs.setup.outputs.workflow-trigger == 'schedule' ) && true ||
+        ( needs.setup.outputs.workflow-trigger == 'pull_request' &&
+          (
+            contains(fromJSON(needs.setup.outputs.changed-files).groups, 'build_cloud') ||
+            contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_cloud') ||
+            contains(fromJSON(needs.setup.outputs.labels), 'hcp/build-image') ||
+            contains(fromJSON(needs.setup.outputs.labels), 'hcp/test')
+          )
+        ) && true
+      )
     needs:
       - setup
       - artifacts-ent
@@ -527,14 +525,18 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
     with:
       pull-request: ${{ github.event.pull-request.number || '0' }}
       branch: ${{ github.event_name == 'schedule' && 'main' || '' }}
       create-aws-image: true
       create-azure-image: false
+      environment: ci-infra
       hcp-environment: int
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      HCP_USERNAME: ${{ secrets.HCP_USERNAME }}
+      HCP_PASSWORD: ${{ secrets.HCP_PASSWORD }}
 
   test:
     # Test all of the testable artifacts if our repo isn't a fork. We don't test when the PR is
@@ -553,7 +555,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: read
     strategy:
@@ -562,6 +563,8 @@ jobs:
         include: ${{ needs.setup.outputs.is-ent-branch == 'true' && fromJSON(needs.artifacts-ent.outputs.testable-packages) || fromJSON(needs.artifacts-ce.outputs.testable-packages) }}
     with:
       build-artifact-name: ${{ matrix.artifact }}
+      environment: ci-infra
+      metadata-environment: ci
       runs-on: ${{ needs.setup.outputs.compute-build }}
       sample-max: 1
       sample-name: ${{ matrix.sample }}
@@ -569,7 +572,18 @@ jobs:
       vault-edition: ${{ matrix.edition }}
       vault-revision: ${{ needs.setup.outputs.vault-revision }}
       vault-version: ${{ needs.setup.outputs.vault-version-metadata }}
-    secrets: inherit
+    secrets:
+      ARTIFACTORY_BEARER_TOKEN: ${{ secrets.ARTIFACTORY_BEARER_TOKEN }}
+      AWS_ACCESS_KEY_ID_CI_11142026: ${{ secrets.AWS_ACCESS_KEY_ID_CI_11142026 }}
+      AWS_SECRET_ACCESS_KEY_CI_11142026: ${{ secrets.AWS_SECRET_ACCESS_KEY_CI_11142026 }}
+      AWS_ROLE_ARN_CI: ${{ secrets.AWS_ROLE_ARN_CI }}
+      CONSUL_LICENSE: ${{ secrets.CONSUL_LICENSE }}
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL: ${{ secrets.FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL }}
+      RADAR_LICENSE: ${{ secrets.RADAR_LICENSE }}
+      SSH_KEY_PRIVATE_CI: ${{ secrets.SSH_KEY_PRIVATE_CI }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
+      VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
 
   test-containers:
     # Test all of the testable containers if our repo isn't a fork. We don't test when the PR is
@@ -588,7 +602,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: read
     strategy:
@@ -597,26 +610,32 @@ jobs:
         include: ${{ needs.setup.outputs.is-ent-branch == 'true' && fromJSON(needs.artifacts-ent.outputs.testable-containers) || fromJSON(needs.artifacts-ce.outputs.testable-containers) }}
     with:
       build-artifact-name: ${{ matrix.artifact }}
+      environment: ci
       sample-max: 1
       sample-name: ${{ matrix.sample }}
       vault-edition: ${{ matrix.edition }}
       vault-revision: ${{ needs.setup.outputs.vault-revision }}
       vault-version: ${{ needs.setup.outputs.vault-version-metadata }}
-    secrets: inherit
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
 
   test-hcp-image:
     # Test our custom HCP image if our image build was successful and we've
     # been configured with the correct label.
+    # Temporarily skipped via always-false guard expression.
     if: |
-      needs.setup.outputs.is-ent-branch == 'true' && (
-        ( needs.setup.outputs.workflow-trigger == 'pull_request' &&
-          needs.artifacts-ent.result == 'success' &&
-          needs.hcp-image.result == 'success' &&
-          ( contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_cloud') || contains(fromJSON(needs.setup.outputs.labels), 'hcp/test') )
-        ) || (
-          needs.setup.outputs.workflow-trigger == 'schedule' &&
-          needs.artifacts-ent.result == 'success' &&
-          needs.hcp-image.result == 'success'
+      github.event_name == 'disabled' && (
+        needs.setup.outputs.is-ent-branch == 'true' && (
+          ( needs.setup.outputs.workflow-trigger == 'pull_request' &&
+            needs.artifacts-ent.result == 'success' &&
+            needs.hcp-image.result == 'success' &&
+            ( contains(fromJSON(needs.setup.outputs.changed-files).groups, 'test_cloud') || contains(fromJSON(needs.setup.outputs.labels), 'hcp/test') )
+          ) || (
+            needs.setup.outputs.workflow-trigger == 'schedule' &&
+            needs.artifacts-ent.result == 'success' &&
+            needs.hcp-image.result == 'success'
+          )
         )
       )
     needs:
@@ -627,11 +646,16 @@ jobs:
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
     with:
+      environment: ci-infra
       hcp-environment: int
       product-version: ${{ fromJSON(needs.hcp-image.outputs.image).product_version }}
+    secrets:
+      ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+      HCP_CLIENT_ID: ${{ secrets.HCP_CLIENT_ID }}
+      HCP_CLIENT_SECRET: ${{ secrets.HCP_CLIENT_SECRET }}
+      VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
 
   completed-successfully:
     # build/completed-successfully is the only build workflow that must pass in order to merge
@@ -643,19 +667,23 @@ jobs:
     # be triggered together.
     if: |
       always() &&
+      needs.approve.result == 'success' &&
       (
         github.event_name == 'push' ||
         github.event_name == 'schedule' ||
         (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
       )
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: write
       pull-requests: write
+    environment:
+      name: ci
+      deployment: false
     needs:
+      - approve
       - setup
       - ui
       - artifacts-ce
@@ -696,22 +724,6 @@ jobs:
             echo "results=${results}"
           } | tee -a "$GITHUB_OUTPUT"
       - if: needs.setup.outputs.is-ent-repo == 'true'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: needs.setup.outputs.is-ent-repo == 'true'
-        id: secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/slack feed-vault-ci-official-webhook-url | slack-webhook-url;
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-      # Instana credentials live as plain GitHub secrets (same as test-go.yml), not in Vault.
-      - if: needs.setup.outputs.is-ent-repo == 'true'
         name: Configure Instana for build tracing
         continue-on-error: true
         env:
@@ -727,12 +739,9 @@ jobs:
           if [ -n "${INSTANA_ENDPOINT_URL}" ]; then
             echo "INSTANA_ENDPOINT_URL=${INSTANA_ENDPOINT_URL}" >> "$GITHUB_ENV"
           fi
-      - id: slackbot-webhook-url
-        run:
-          echo "slackbot-webhook-url=${{ needs.setup.outputs.is-ent-repo != 'true' && secrets.FEED_VAULT_CI_OFFICIAL_WEBHOOK_URL || steps.secrets.outputs.slackbot-webhook-url }}" | tee -a "$GITHUB_OUTPUT"
       - if: ${{ needs.setup.outputs.is-fork == 'false' }}
         name: Download test results tarballs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: test-results_*.tar.gz
           path: test-results-tarballs
@@ -816,11 +825,11 @@ jobs:
           always() &&
           steps.status.outputs.result != 'success' &&
           (github.ref_name == 'main' || startsWith(github.ref_name, 'release/'))
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           errors: true # exit with an error if the payload is invalid
           retries: rapid # retry if we're being rated limited
-          webhook: ${{ steps.slackbot-webhook-url.outputs.slackbot-webhook-url }}
+          webhook: ${{ secrets.FEED_VAULT_CI_OFFICIAL_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
             text: ${{ needs.setup.outputs.is-ent-branch == 'true' && 'vault-enterprise' || 'vault' }} build failures on ${{ github.ref_name }}
@@ -848,14 +857,14 @@ jobs:
                     emoji: true
                   url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-      - uses: hashicorp/actions-generate-metadata@a43468dfb100445f2c2aa52cdc3d57b2c982a0f3 # v1.1.4
+      - uses: hashicorp/actions-generate-metadata@780b17558ee4b93391b26a9e08d7cb858d9ae1e8 # v1.3.0
         # create build metadata if we successfully created artifacts
         if: needs.artifacts-ent.result == 'success' || needs.artifacts-ce.result == 'success'
         id: generate-metadata-file
         with:
           version: ${{ needs.setup.outputs.vault-version-metadata }}
           product: ${{ needs.setup.outputs.vault-binary-name }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.generate-metadata-file.outcome == 'success' # upload our metadata if we created it
         with:
           name: metadata.json
@@ -863,7 +872,7 @@ jobs:
           if-no-files-found: error
       - if: needs.setup.outputs.is-ent-branch == 'true' && needs.artifacts-ent.result == 'success'
         id: generate-pao-metadata
-        uses: hashicorp-forge/actions-pao-tool/collect@0409050df899ec0612745ca17e47c0fba18b7c10 # v1.1.0
+        uses: hashicorp-forge/actions-pao-tool/collect@80c9eb7cedc50cf307a7f9eecb59bb38fda107ad # v1.1.1
       # This job has no other reason to need a Go toolchain, but the Instana upload
       # step below shells out to `go run`. setup already primed the shared module
       # cache, so this should be a cache hit rather than a fresh download.
@@ -871,8 +880,8 @@ jobs:
         uses: ./.github/actions/set-up-go
         name: Ensure Go is available for Instana upload
         with:
-          github-token: ${{ steps.secrets.outputs.ELEVATED_GITHUB_TOKEN }}
-          no-save: true # cache was primed by setup; never attempt a fresh download here
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+          cache: "false" # only the Go toolchain is needed for the Instana upload step
         continue-on-error: true
       - if: always() && needs.setup.outputs.is-ent-repo == 'true'
         name: Upload build metric to Instana

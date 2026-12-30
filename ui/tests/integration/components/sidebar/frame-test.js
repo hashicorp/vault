@@ -8,7 +8,6 @@ import { setupRenderingTest } from 'vault/tests/helpers';
 import { render, click, settled } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import sinon from 'sinon';
-import { setRunOptions } from 'ember-a11y-testing/test-support';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
 import { FEEDBACK_SURVEY_URL } from 'vault/utils/constants/links';
 
@@ -16,14 +15,7 @@ module('Integration | Component | sidebar-frame', function (hooks) {
   setupRenderingTest(hooks);
 
   hooks.beforeEach(function () {
-    setRunOptions({
-      rules: {
-        // This is an issue with Hds::AppHeader::HomeLink
-        'aria-prohibited-attr': { enabled: false },
-        // TODO: fix use Dropdown on user-menu
-        'nested-interactive': { enabled: false },
-      },
-    });
+    this.owner.lookup('service:currentCluster').setCluster({ name: 'vault' });
   });
 
   test('it should hide and show app sidebar', async function (assert) {
@@ -48,12 +40,7 @@ module('Integration | Component | sidebar-frame', function (hooks) {
     assert.dom('[data-test-app-header]').doesNotExist('App header is hidden');
   });
 
-  test('it should render link status, console ui panel container and yield block for app content', async function (assert) {
-    const currentCluster = this.owner.lookup('service:currentCluster');
-    currentCluster.setCluster({ hcpLinkStatus: 'connected' });
-    const version = this.owner.lookup('service:version');
-    version.type = 'enterprise';
-
+  test('it should render console ui panel container and yield block for app content', async function (assert) {
     await render(hbs`
       <Sidebar::Frame @showSidebar={{true}}>
         <div class="page-container">
@@ -62,19 +49,11 @@ module('Integration | Component | sidebar-frame', function (hooks) {
       </Sidebar::Frame>
     `);
 
-    assert.dom('[data-test-link-status]').exists('Link status component renders');
     assert.dom('[data-test-console-panel]').exists('Console UI panel container renders');
     assert.dom('.page-container').exists('Block yields for app content');
   });
 
   test('it should render logo and actions in app header', async function (assert) {
-    setRunOptions({
-      rules: {
-        'aria-prohibited-attr': { enabled: false },
-        'nested-interactive': { enabled: false },
-        label: { enabled: false },
-      },
-    });
     this.owner.lookup('service:currentCluster').setCluster({ name: 'vault' });
 
     await render(hbs`
@@ -93,14 +72,6 @@ module('Integration | Component | sidebar-frame', function (hooks) {
   });
 
   test('it should render a submit feedback link in the help menu', async function (assert) {
-    setRunOptions({
-      rules: {
-        'aria-prohibited-attr': { enabled: false },
-        'nested-interactive': { enabled: false },
-        label: { enabled: false },
-      },
-    });
-
     await render(hbs`
       <Sidebar::Frame @showSidebar={{true}} />
     `);

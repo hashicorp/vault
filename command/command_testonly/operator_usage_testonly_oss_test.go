@@ -13,21 +13,22 @@ import (
 	"time"
 
 	"github.com/hashicorp/cli"
-	"github.com/hashicorp/vault/command"
-	"github.com/hashicorp/vault/helper/timeutil"
+	base "github.com/hashicorp/vault/command/base"
+	servercmd "github.com/hashicorp/vault/command/server"
 	vaulthttp "github.com/hashicorp/vault/http"
+	"github.com/hashicorp/vault/internalshared/timeutil"
 	"github.com/hashicorp/vault/sdk/helper/clientcountutil"
 	"github.com/hashicorp/vault/sdk/helper/clientcountutil/generation"
 	"github.com/hashicorp/vault/vault"
 	"github.com/stretchr/testify/require"
 )
 
-func testOperatorUsageCommand(tb testing.TB) (*cli.MockUi, *command.OperatorUsageCommand) {
+func testOperatorUsageCommand(tb testing.TB) (*cli.MockUi, *servercmd.OperatorUsageCommand) {
 	tb.Helper()
 
 	ui := cli.NewMockUi()
-	return ui, &command.OperatorUsageCommand{
-		BaseCommand: &command.BaseCommand{
+	return ui, &servercmd.OperatorUsageCommand{
+		BaseCommand: &base.BaseCommand{
 			UI: ui,
 		},
 	}

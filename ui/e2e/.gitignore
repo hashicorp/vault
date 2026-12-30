@@ -1,2 +1,4 @@
 !*.hcl
 /tmp
+# Temporary demo specs (create-demo skill, written by the playwright skill): they run in the persona projects but are never committed.
+*.tmp.spec.ts

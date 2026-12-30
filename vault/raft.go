@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -1006,12 +1006,12 @@ func (c *Core) getRaftChallenge(leaderInfo *raft.LeaderJoinInfo) (*raftInformati
 	if err != nil {
 		return nil, fmt.Errorf("failed to create api client: %w", err)
 	}
+	// The caller-selected leader must not receive credentials inherited from the environment.
+	apiClient.ClearToken()
+	apiClient.SetHeaders(http.Header{api.RequestHeaderName: {"true"}})
 	apiClient.SetNamespace(c.OperatorNamespacePath())
 
 	// Attempt to join the leader by requesting for the bootstrap challenge
-	// NOTE: We have investigated this as an SSRF vector and determined that it
-	// is not a risk. Any attacker would already need network access to this Vault node.
-	// An attacker would gain negligable information from a response.
 	secret, err := apiClient.Logical().Write("sys/storage/raft/bootstrap/challenge", map[string]interface{}{
 		"server_id": c.getRaftBackend().NodeID(),
 	})
@@ -1382,6 +1382,15 @@ func (c *Core) isRaftHAOnly() bool {
 	return isRaftHA && !isRaftStorage
 }
 
+// validateRaftChallenge rejects a decrypted bootstrap challenge unless it is the 16
+// random bytes a leader generates.
+func validateRaftChallenge(plaintext []byte) error {
+	if len(plaintext) != answerSize {
+		return errors.New("invalid raft bootstrap challenge")
+	}
+	return nil
+}
+
 func (c *Core) joinRaftSendAnswer(ctx context.Context, sealAccess seal.Access, raftInfo *raftInformation) error {
 	if raftInfo.challenge == nil {
 		return errors.New("raft challenge is nil")
@@ -1415,6 +1424,9 @@ func (c *Core) joinRaftSendAnswer(ctx context.Context, sealAccess seal.Access, r
 	plaintext, err := sealer.Open(context.Background(), raftInfo.challenge)
 	if err != nil {
 		return fmt.Errorf("error decrypting challenge: %w", err)
+	}
+	if err := validateRaftChallenge(plaintext); err != nil {
+		return err
 	}
 
 	answerReq := raftInfo.leaderClient.NewRequest("PUT", "/v1/sys/storage/raft/bootstrap/answer")

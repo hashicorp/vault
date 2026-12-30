@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: MPL-2.0
 
 package framework
@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestFieldDataGet(t *testing.T) {
@@ -1128,6 +1130,47 @@ func TestFieldDataGet_Error(t *testing.T) {
 			if err == nil {
 				t.Fatalf("error expected, none received, got result: %#v", got)
 			}
+		})
+	}
+}
+
+// TestFieldDataGet_ErrorDoesNotContainInput verifies that errors returned for
+// malformed TypeKVPairs and TypeHeader values never echo the supplied input.
+// These errors can reach the top-level audit "error" field, which is not
+// HMACed, so a sensitive value embedded in the message would be logged in
+// plaintext.
+func TestFieldDataGet_ErrorDoesNotContainInput(t *testing.T) {
+	t.Parallel()
+
+	const secret = "SENSITIVE-INPUT"
+
+	cases := map[string]struct {
+		fieldType FieldType
+		raw       interface{}
+	}{
+		"kv pairs, entry without delimiter": {TypeKVPairs, []interface{}{secret}},
+		"kv pairs, entry with empty key":    {TypeKVPairs, []interface{}{"=" + secret}},
+		"kv pairs, unconvertible entry":     {TypeKVPairs, []interface{}{[]interface{}{secret}}},
+		"header, non-string value in group": {TypeHeader, map[string]interface{}{"Authorization": []interface{}{secret, true}}},
+		"header, unrecognized value type":   {TypeHeader, map[string]interface{}{secret: true}},
+		"header, invalid JSON string":       {TypeHeader, secret},
+		"header, entry without delimiter":   {TypeHeader, []interface{}{secret}},
+		"header, entry with empty key":      {TypeHeader, []interface{}{":" + secret}},
+		"header, non-string entry":          {TypeHeader, []interface{}{[]interface{}{secret}}},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			data := &FieldData{
+				Raw:    map[string]interface{}{"foo": tc.raw},
+				Schema: map[string]*FieldSchema{"foo": {Type: tc.fieldType}},
+			}
+
+			got, _, err := data.GetOkErr("foo")
+			require.Error(t, err, "expected an error, got result: %#v", got)
+			require.NotContains(t, err.Error(), secret)
 		})
 	}
 }

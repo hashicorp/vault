@@ -90,7 +90,7 @@ module "verify_replication_status_on_primary" {
   leader_host       = var.primary_leader_host
   leader_public_ip  = var.primary_leader_host.public_ip
   vault_root_token  = var.primary_root_token
-  vault_addr        = var.vault_addr
+  vault_addr        = null # Let it default to leader_public_ip - test runs locally, not on remote host
   vault_install_dir = var.vault_install_dir
   test_package      = "./vault/external_tests/blackbox/isolated/verify"
   test_names        = ["TestDRReplicationStatusOutput"]
@@ -107,7 +107,7 @@ module "verify_replication_status_on_secondary" {
   leader_host       = var.secondary_leader_host
   leader_public_ip  = var.secondary_leader_host.public_ip
   vault_root_token  = var.secondary_root_token
-  vault_addr        = var.vault_addr
+  vault_addr        = null # Let it default to leader_public_ip - test runs locally, not on remote host
   vault_install_dir = var.vault_install_dir
   test_package      = "./vault/external_tests/blackbox/isolated/verify"
   test_names        = ["TestDRReplicationStatusOutput"]

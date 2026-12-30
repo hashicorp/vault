@@ -128,6 +128,8 @@ func (c *Core) ReloadOverloadController() {}
 
 func (c *Core) EntSetupUIDefaultAuth(ctx context.Context) error { return nil }
 
+func (c *Core) EntSetupUIChecklistState() {}
+
 // entGetPluginCacheDir returns empty string and an error indicating that this is an
 // enterprise-only feature. This is used to prevent the use of the plugin cache
 func (c *Core) entGetPluginCacheDir() (string, error) {
@@ -157,3 +159,5 @@ func (c *Core) IsMountTypeAllowed(mountType string) bool {
 func (c *Core) IsFlagEnabled(name string) bool {
 	return false
 }
+
+func (c *Core) entStartSecureHubConnect(ctx context.Context) {}

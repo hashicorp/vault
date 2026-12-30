@@ -1,5 +1,5 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
@@ -43,6 +43,7 @@ const SHOW_ROUTE = 'vault.cluster.secrets.backend.show';
 export default class SecretCreateOrUpdate extends Component {
   @tracked editorString = null;
   @tracked error = null;
+  @tracked isSaving = false;
   @tracked secretPaths = null;
   @tracked pathWhiteSpaceWarning = false;
   @tracked validationErrorCount = 0;
@@ -51,7 +52,7 @@ export default class SecretCreateOrUpdate extends Component {
   @service controlGroup;
   @service flashMessages;
   @service router;
-  @service store;
+  @service api;
 
   whitespaceWarning = WHITESPACE_WARNING('path');
 
@@ -104,10 +105,11 @@ export default class SecretCreateOrUpdate extends Component {
     this.pathWhiteSpaceWarning = validation.test(value);
   }
   // successCallback is called in the context of the component
-  persistKey(successCallback) {
+  async persistKey(successCallback) {
     const secret = this.args.model;
     const secretData = this.args.modelForData;
 
+    this.error = null;
     let key = secretData?.path || secret.id;
 
     if (key.startsWith('/')) {
@@ -115,21 +117,19 @@ export default class SecretCreateOrUpdate extends Component {
       secretData.set(secretData.pathAttr, key);
     }
 
-    return secretData
-      .save()
-      .then(() => {
-        if (!secretData.isError) {
-          this.saveComplete(successCallback, key);
-        }
-      })
-      .catch((error) => {
-        if (error.isControlGroupError) {
-          this.controlGroup.saveTokenFromError(error);
-          const errorMessage = this.controlGroup.logFromError(error);
-          this.error = errorMessage.content;
-        }
-        throw error;
-      });
+    try {
+      await this.api.secrets.kvV1Write(key, secret.backend, secretData.secretData || {});
+      this.saveComplete(successCallback, key);
+    } catch (error) {
+      const { message, response } = await this.api.parseError(error);
+      if (response?.isControlGroupError) {
+        this.controlGroup.saveTokenFromError(response);
+        const errorMessage = this.controlGroup.logFromError(response);
+        this.error = errorMessage.content;
+      } else {
+        this.error = message;
+      }
+    }
   }
   saveComplete(callback, key) {
     callback(key);
@@ -152,10 +152,10 @@ export default class SecretCreateOrUpdate extends Component {
   @action
   addRow() {
     const data = this.args.secretData;
-    // fired off on init
     if (isNone(data.find((d) => d.name === ''))) {
       data.pushObject({ name: '', value: '' });
-      this.handleChange();
+      // This also runs during render. The blank row is editor-only and doesn't change the form payload.
+      this.formatJSON();
     }
     this.checkRows();
   }
@@ -173,21 +173,30 @@ export default class SecretCreateOrUpdate extends Component {
   }
 
   @action
-  createOrUpdateKey(type, event) {
+  async createOrUpdateKey(type, event) {
     event.preventDefault();
+    if (this.isSaving) {
+      return;
+    }
+
     if (type === 'create' && isBlank(this.args.modelForData.path || this.args.modelForData.id)) {
       this.checkValidation('path', '');
       return;
     }
 
     const secretPath = type === 'create' ? this.args.modelForData.path : this.args.model.id;
-    this.persistKey(() => {
-      // Show flash message in case there's a control group on read
-      this.flashMessages.success(
-        `Secret ${secretPath} ${type === 'create' ? 'created' : 'updated'} successfully.`
-      );
-      this.transitionToRoute(SHOW_ROUTE, secretPath);
-    });
+    this.isSaving = true;
+    try {
+      await this.persistKey(() => {
+        // Show flash message in case there's a control group on read
+        this.flashMessages.success(
+          `Secret ${secretPath} ${type === 'create' ? 'created' : 'updated'} successfully.`
+        );
+        this.transitionToRoute(SHOW_ROUTE, secretPath);
+      });
+    } finally {
+      this.isSaving = false;
+    }
   }
   @action
   deleteRow(name) {

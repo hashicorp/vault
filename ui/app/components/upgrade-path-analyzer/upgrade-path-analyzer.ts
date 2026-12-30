@@ -8,10 +8,11 @@ import { action } from '@ember/object';
 import { service } from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 import { formatDownloadText } from './upgrade-utils';
+import { FEEDBACK_SURVEY_URL } from 'vault/utils/constants/links';
 import { cleanVersion, compareVersions, parseVersion } from 'vault/utils/version-utils';
 
 import type ApiService from 'vault/services/api';
-import type ClusterModel from 'vault/models/cluster';
+import type ClusterResource from 'vault/resources/cluster';
 import type CurrentClusterService from 'vault/services/current-cluster';
 import type { HTMLElementEvent } from 'vault/forms';
 import type RouterService from '@ember/routing/router-service';
@@ -54,6 +55,8 @@ export default class UpgradePathAnalyzer extends Component<UpgradePathAnalyzerAr
   @service declare readonly router: RouterService;
   @service declare readonly currentCluster: CurrentClusterService;
   @service declare readonly version: VersionService;
+
+  readonly feedbackUrl = FEEDBACK_SURVEY_URL;
 
   @tracked selectedVersion: string | null = null;
   @tracked upgradeInfo: DisplayedInfo | null = null;
@@ -174,7 +177,7 @@ export default class UpgradePathAnalyzer extends Component<UpgradePathAnalyzerAr
   }
 
   get cluster() {
-    return this.currentCluster.cluster as ClusterModel | null;
+    return this.currentCluster.cluster as ClusterResource | null;
   }
 
   /**
@@ -227,6 +230,7 @@ export default class UpgradePathAnalyzer extends Component<UpgradePathAnalyzerAr
       return [
         'Create backup of Primary cluster via command vault operator raft snapshot save primary.snap on that cluster',
         'Stop Vault on the current instance.',
+        'Ensure your cluster configuration file is saved in its pre-upgrade state',
         `Install Vault ${this.selectedVersion} over the existing instance.`,
         'Start Vault.',
         'Unseal Vault if required.',
@@ -256,7 +260,7 @@ export default class UpgradePathAnalyzer extends Component<UpgradePathAnalyzerAr
           'Replace the upgraded Vault configuration with your pre-upgrade configuration.',
           'Start Vault.',
           'Verify the current version via command vault status | grep Version',
-          'Unseal vault',
+          'Unseal Vault',
           'Test the rollback',
         ];
   }

@@ -231,6 +231,18 @@ func (r *CloseCopiedOriginPullRequestReq) Run(
 		}
 	}
 
+	// Delete the origin branch only if the copied PR was merged, and unless it
+	// lives in a fork, where we can't delete it, or is the default branch.
+	head, base := res.OriginPullRequest.GetHead(), res.OriginPullRequest.GetBase()
+	if res.CopiedPullRequest.GetMerged() &&
+		head.GetRepo().GetID() == base.GetRepo().GetID() &&
+		head.GetRef() != base.GetRepo().GetDefaultBranch() {
+		err = deleteBranch(ctx, githubV3, originOwner, originRepo, head.GetRef())
+		if err != nil {
+			return res, fmt.Errorf("unable to delete origin branch: %w", err)
+		}
+	}
+
 	return res, nil
 }
 
@@ -263,7 +275,7 @@ func (r *CloseCopiedOriginPullRequestRes) copiedCommentBody(err error) string {
 		return "no close copied origin pull request response has been initialized"
 	}
 
-	t := r.ToTable(err)
+	t := r.ToMarkdownTable(err)
 	if err == nil {
 		t.SetTitle("Origin pull request and all associated issues have been closed!")
 		return t.RenderMarkdown()
@@ -291,7 +303,7 @@ func (r *CloseCopiedOriginPullRequestRes) originCommentBody(err error) string {
 		return "no close copied origin pull request response has been initialized"
 	}
 
-	t := r.ToTable(err)
+	t := r.ToMarkdownTable(err)
 	if err == nil {
 		t.SetTitle("Copied pull request has been merged!")
 		return t.RenderMarkdown()
@@ -310,6 +322,11 @@ func (r *CloseCopiedOriginPullRequestRes) originCommentBody(err error) string {
 	t.SetCaption("Error: " + err.Error())
 
 	return t.RenderMarkdown()
+}
+
+// ToMarkdownTable escapes cell text so it isn't treated as Markdown.
+func (r *CloseCopiedOriginPullRequestRes) ToMarkdownTable(err error) table.Writer {
+	return escapeMarkdownTableColumns(r.ToTable(err), 1, 2, 3, 4)
 }
 
 // ToJSON marshals the response to JSON.

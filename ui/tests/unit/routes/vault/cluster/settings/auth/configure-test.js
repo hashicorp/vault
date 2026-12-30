@@ -63,7 +63,7 @@ module('Unit | Route | vault/cluster/settings/auth/configure', function (hooks) 
   test('it throws a 404 when the path does not match any method', async function (assert) {
     await assert.rejects(
       this.route.model({ method: 'nonexistent' }),
-      (err) => err.httpStatus === 404 && err.path === 'nonexistent'
+      (err) => err.status === 404 && err.path === 'nonexistent'
     );
   });
 });

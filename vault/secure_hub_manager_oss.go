@@ -8,6 +8,7 @@ package vault
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 const (
@@ -15,6 +16,12 @@ const (
 )
 
 type SecureHubManager struct{}
+
+// recordBillingStreamFailure is a no-op in CE.
+func (c *Core) recordBillingStreamFailure(err error, now time.Time) {}
+
+// recordBillingStreamSuccess is a no-op in CE.
+func (c *Core) recordBillingStreamSuccess(now time.Time) {}
 
 // GetSecureHubManager returns the node's SecureHubManager. It returns nil if
 // the manager has not been initialized yet.
@@ -42,3 +49,6 @@ func NewSecureHubManager(c *Core) *SecureHubManager {
 func (c *SecureHubManager) WriteClusterCredentialsToStorage(ctx context.Context, key string, value []byte) error {
 	return fmt.Errorf("secure hub is only available in Vault Enterprise")
 }
+
+// UpsertNodeState is a no-op on CE builds; state tracking is ENT-only.
+func (c *SecureHubManager) UpsertNodeState(_ *SendSecureHubStateRequest) error { return nil }

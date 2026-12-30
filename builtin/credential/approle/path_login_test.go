@@ -5,6 +5,7 @@ package approle
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,37 @@ import (
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/require"
 )
+
+type expireSecretIDOnSecondReadStorage struct {
+	logical.Storage
+	entryKey  string
+	readCount int
+}
+
+func (s *expireSecretIDOnSecondReadStorage) Get(ctx context.Context, key string) (*logical.StorageEntry, error) {
+	entry, err := s.Storage.Get(ctx, key)
+	if err != nil || entry == nil || key != s.entryKey {
+		return entry, err
+	}
+
+	s.readCount++
+	if s.readCount != 2 {
+		return entry, nil
+	}
+
+	secretIDEntry, err := decodeSecretIDStorageEntry(entry)
+	if err != nil {
+		return nil, err
+	}
+	secretIDEntry.ExpirationTime = time.Now().Add(-time.Minute)
+
+	expiredEntry, err := logical.StorageEntryJSON(key, secretIDEntry)
+	if err != nil {
+		return nil, err
+	}
+	expiredEntry.SealWrap = entry.SealWrap
+	return expiredEntry, nil
+}
 
 func TestAppRole_BoundCIDRLogin(t *testing.T) {
 	var resp *logical.Response
@@ -426,6 +458,143 @@ func TestAppRole_LoginFailureDoesNotEchoSecretID(t *testing.T) {
 	}
 	if !strings.Contains(errString, "invalid role or secret ID") {
 		t.Fatalf("unexpected error string: %q", errString)
+	}
+}
+
+// TestAppRole_RoleLoginRejectsExpiredSecretID verifies that SecretID expiration
+// is enforced during login rather than depending on periodic tidy cleanup.
+func TestAppRole_RoleLoginRejectsExpiredSecretID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                   string
+		secretIDNumberUses     int
+		expireAfterInitialRead bool
+	}{
+		{
+			name:               "unlimited use",
+			secretIDNumberUses: 0,
+		},
+		{
+			name:                   "single use expires while acquiring write lock",
+			secretIDNumberUses:     1,
+			expireAfterInitialRead: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			backend, storage := createBackendWithStorage(t)
+			roleName := "expired-secret-id"
+
+			backend.requestNoErr(t, &logical.Request{
+				Path:      "role/" + roleName,
+				Operation: logical.CreateOperation,
+				Storage:   storage,
+				Data: map[string]interface{}{
+					"bind_secret_id":     true,
+					"secret_id_num_uses": test.secretIDNumberUses,
+				},
+			})
+
+			roleIDResponse := backend.requestNoErr(t, &logical.Request{
+				Path:      "role/" + roleName + "/role-id",
+				Operation: logical.ReadOperation,
+				Storage:   storage,
+			})
+			roleID, ok := roleIDResponse.Data["role_id"].(string)
+			require.True(t, ok, "role ID response should contain a string role_id")
+
+			secretIDResponse := backend.requestNoErr(t, &logical.Request{
+				Path:      "role/" + roleName + "/secret-id",
+				Operation: logical.UpdateOperation,
+				Storage:   storage,
+			})
+			secretID, ok := secretIDResponse.Data["secret_id"].(string)
+			require.True(t, ok, "SecretID response should contain a string secret_id")
+
+			role, err := backend.roleEntry(ctx, storage, roleName)
+			require.NoError(t, err, "reading the AppRole should succeed")
+			require.NotNil(t, role, "the AppRole storage entry should exist")
+
+			secretIDHMAC, err := createHMAC(role.HMACKey, secretID)
+			require.NoError(t, err, "creating the SecretID HMAC should succeed")
+			roleNameHMAC, err := createHMAC(role.HMACKey, role.name)
+			require.NoError(t, err, "creating the role name HMAC should succeed")
+
+			secretIDEntry, err := backend.nonLockedSecretIDStorageEntry(
+				ctx,
+				storage,
+				role.SecretIDPrefix,
+				roleNameHMAC,
+				secretIDHMAC,
+			)
+			require.NoError(t, err, "reading the SecretID storage entry should succeed")
+			require.NotNil(t, secretIDEntry, "the SecretID storage entry should exist")
+
+			secretIDEntry.ExpirationTime = time.Now().Add(-time.Minute)
+			if test.expireAfterInitialRead {
+				secretIDEntry.ExpirationTime = time.Now().Add(time.Minute)
+			}
+			err = backend.nonLockedSetSecretIDStorageEntry(
+				ctx,
+				storage,
+				role.SecretIDPrefix,
+				roleNameHMAC,
+				secretIDHMAC,
+				secretIDEntry,
+			)
+			require.NoError(t, err, "persisting the SecretID expiration should succeed")
+
+			loginStorage := storage
+			var expiringStorage *expireSecretIDOnSecondReadStorage
+			if test.expireAfterInitialRead {
+				expiringStorage = &expireSecretIDOnSecondReadStorage{
+					Storage:  storage,
+					entryKey: fmt.Sprintf("%s%s/%s", role.SecretIDPrefix, roleNameHMAC, secretIDHMAC),
+				}
+				loginStorage = expiringStorage
+			}
+
+			loginResponse, loginErr := backend.HandleRequest(ctx, &logical.Request{
+				Path:      "login",
+				Operation: logical.UpdateOperation,
+				Storage:   loginStorage,
+				Data: map[string]interface{}{
+					"role_id":   roleID,
+					"secret_id": secretID,
+				},
+			})
+
+			require.ErrorIs(t, loginErr, logical.ErrInvalidCredentials, "an expired SecretID should be rejected as invalid credentials")
+			require.NotNil(t, loginResponse, "an expired SecretID should return an error response")
+			require.True(t, loginResponse.IsError(), "an expired SecretID response should be an error")
+			require.Nil(t, loginResponse.Auth, "an expired SecretID should not issue authentication credentials")
+			require.Equal(t, "invalid role or secret ID", loginResponse.Data["error"], "the error should not reveal that the SecretID expired")
+
+			if expiringStorage != nil {
+				require.Equal(t, 2, expiringStorage.readCount, "login should reload the limited-use SecretID after acquiring the write lock")
+			}
+
+			storedSecretIDEntry, err := backend.nonLockedSecretIDStorageEntry(
+				ctx,
+				storage,
+				role.SecretIDPrefix,
+				roleNameHMAC,
+				secretIDHMAC,
+			)
+			require.NoError(t, err, "reading the rejected SecretID storage entry should succeed")
+			require.NotNil(t, storedSecretIDEntry, "login should leave expired SecretID cleanup to tidy")
+			require.Equal(
+				t,
+				test.secretIDNumberUses,
+				storedSecretIDEntry.SecretIDNumUses,
+				"rejecting an expired SecretID should not consume a use",
+			)
+		})
 	}
 }
 

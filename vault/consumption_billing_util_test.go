@@ -27,8 +27,8 @@ import (
 	"github.com/hashicorp/vault/builtin/logical/ssh"
 	"github.com/hashicorp/vault/builtin/logical/totp"
 	"github.com/hashicorp/vault/builtin/logical/transit"
-	"github.com/hashicorp/vault/helper/namespace"
 	"github.com/hashicorp/vault/helper/pluginconsts"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault/billing"
 	"github.com/stretchr/testify/require"
@@ -418,7 +418,7 @@ func TestHWMKvSecretsCounts(t *testing.T) {
 }
 
 // TestStoreAndGetMetricsLastUpdateTimeLocked tests the store/get helpers
-// that operate under the BillingStorageLock
+// that operate under the MetricsLastUpdatedAtPrefix metric lock
 func TestStoreAndGetMetricsLastUpdateTimeLocked(t *testing.T) {
 	coreConfig := &CoreConfig{}
 	core, _, _ := TestCoreUnsealedWithConfig(t, coreConfig)
@@ -427,9 +427,10 @@ func TestStoreAndGetMetricsLastUpdateTimeLocked(t *testing.T) {
 	month := time.Now()
 	updateTime := time.Now().UTC().Truncate(time.Second)
 
-	// Acquire billing storage lock as required by the helper contract
-	core.consumptionBilling.BillingStorageLock.Lock()
-	defer core.consumptionBilling.BillingStorageLock.Unlock()
+	// Acquire the metric lock as required by the helper contract
+	mu := core.consumptionBilling.MetricLocks.LockForMetric(billing.MetricsLastUpdatedAtPrefix)
+	mu.Lock()
+	defer mu.Unlock()
 
 	// Store under local prefix and verify
 	err := core.storeMetricsLastUpdateTimeLocked(ctx, billing.LocalPrefix, month, updateTime)
@@ -1571,10 +1572,11 @@ func TestConcurrentOidcDurationAdjustedCount(t *testing.T) {
 	done := make(chan bool, numGoroutines)
 	for i := 0; i < numGoroutines; i++ {
 		go func() {
-			// Acquire lock before calling the locked function
-			core.consumptionBilling.BillingStorageLock.Lock()
+			// Acquire the metric lock before calling the locked function
+			mu := core.consumptionBilling.MetricLocks.LockForMetric(billing.OidcDurationAdjustedCountPrefix)
+			mu.Lock()
 			err := core.storeOidcDurationAdjustedCountLocked(ctx, month, incrementPerGoroutine)
-			core.consumptionBilling.BillingStorageLock.Unlock()
+			mu.Unlock()
 			require.NoError(t, err)
 			done <- true
 		}()
@@ -1713,7 +1715,12 @@ func TestCore_BillingRetentionMonths(t *testing.T) {
 	require.Equal(t, newRetention, retentionMonths)
 }
 
-func verifyMountAttributionBreakdowns(t *testing.T, expected logical.MountAttribution, actual logical.MountAttribution) {
+// assertMountAttribution verifies that a MountAttribution has the expected field values.
+// Count is compared with a small epsilon (1e-9) to handle 1-ULP floating-point rounding
+// differences that arise when counts are accumulated via toFloat64 function calls. The
+// Count field may be a json.Number after a storage round-trip, so it is parsed via its
+// string representation before comparison.
+func assertMountAttribution(t *testing.T, actual logical.MountAttribution, expected logical.MountAttribution) {
 	t.Helper()
 	require.Equal(t, expected.MountAccessor, actual.MountAccessor, "MountAccessor mismatch")
 	require.Equal(t, expected.MountPath, actual.MountPath, "MountPath mismatch for %s", expected.MountAccessor)

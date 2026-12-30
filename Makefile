@@ -5,7 +5,11 @@ THIS_FILE := $(lastword $(MAKEFILE_LIST))
 MAIN_PACKAGES=$$($(GO_CMD) list -tags enterprise ./... | grep -v vendor/ )
 SDK_PACKAGES=$$(cd $(CURDIR)/sdk && $(GO_CMD) list -tags enterprise ./... | grep -v vendor/ )
 API_PACKAGES=$$(cd $(CURDIR)/api && $(GO_CMD) list ./... | grep -v vendor/ )
-ALL_PACKAGES=$(MAIN_PACKAGES) $(SDK_PACKAGES) $(API_PACKAGES)
+VERSION_PACKAGES=$$(cd $(CURDIR)/version && $(GO_CMD) list ./... | grep -v vendor/ )
+INTERNALSHARED_PACKAGES=$$(cd $(CURDIR)/internalshared && $(GO_CMD) list -tags enterprise ./... | grep -v vendor/ )
+BASE_COMMAND_PACKAGES=$$(cd $(CURDIR)/command/base && $(GO_CMD) list -tags enterprise ./... | grep -v vendor/ )
+CLIENT_COMMAND_PACKAGES=$$(cd $(CURDIR)/command/client && $(GO_CMD) list -tags enterprise ./... | grep -v vendor/ )
+ALL_PACKAGES=$(MAIN_PACKAGES) $(SDK_PACKAGES) $(API_PACKAGES) $(VERSION_PACKAGES) $(INTERNALSHARED_PACKAGES) $(BASE_COMMAND_PACKAGES) $(CLIENT_COMMAND_PACKAGES)
 TEST=$$(echo $(ALL_PACKAGES) | grep -v integ/ )
 TEST_TIMEOUT?=45m
 EXTENDED_TEST_TIMEOUT=60m
@@ -22,7 +26,8 @@ ifeq ($(shell uname -s),Darwin)
 endif
 
 GO_VERSION_MIN=$$(cat $(CURDIR)/.go-version)
-GO_CMD?=go
+GO_ARCH_LOCAL=$$(go env GOARCH)
+GO_CMD?=GOWORK=off go
 CGO_ENABLED?=0
 ifneq ($(FDB_ENABLED), )
 	CGO_ENABLED=1
@@ -248,11 +253,16 @@ proto: check-tools-external
 	protoc-go-inject-tag -input=./helper/identity/types.pb.go
 	protoc-go-inject-tag -input=./helper/identity/mfa/types.pb.go
 
+# Parallelism for formatters. Batches are small enough to balance load across
+# cores but large enough that process startup cost is negligible.
+NPROCS    ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+FMT_BATCH ?= 200
+
 importfmt: check-tools-external
-	find . -name '*.go' -not -path './.git/*' | grep -v pb.go | grep -v vendor | xargs gosimports -w
+	find . -name '*.go' -not -path './.git/*' | grep -v pb.go | grep -v vendor | xargs -P $(NPROCS) -n $(FMT_BATCH) gosimports -w
 
 fmt: importfmt
-	find . -name '*.go' -not -path './.git/*' | grep -v pb.go | grep -v vendor | xargs gofumpt -w
+	find . -name '*.go' -not -path './.git/*' | grep -v pb.go | grep -v vendor | xargs -P $(NPROCS) -n $(FMT_BATCH) gofumpt -w
 
 fmtcheck: check-go-fmt
 

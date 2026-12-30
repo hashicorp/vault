@@ -7,7 +7,6 @@ import Component from '@glimmer/component';
 import { action } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
 import { service } from '@ember/service';
-import errorMessage from 'vault/utils/error-message';
 import { waitFor } from '@ember/test-waiters';
 
 /**
@@ -59,7 +58,8 @@ export default class KvSecretMetadataDetails extends Component {
       );
       this.router.transitionTo('vault.cluster.secrets.backend.kv.list');
     } catch (err) {
-      this.flashMessages.danger(`There was an issue deleting ${path} metadata. \n ${errorMessage(err)}`);
+      const { message } = await this.api.parseError(err);
+      this.flashMessages.danger(`There was an issue deleting ${path} metadata. \n ${message}`);
     }
   }
 

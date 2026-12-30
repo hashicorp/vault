@@ -154,6 +154,9 @@ type TokenEntry struct {
 	// EntityID is the ID of the entity associated with this token.
 	EntityID string `json:"entity_id" mapstructure:"entity_id" structs:"entity_id"`
 
+	// EphemeralIdentity carries validated JWT identity inputs persisted with the token entry.
+	EphemeralIdentity *EphemeralIdentityContext `json:"ephemeral_identity,omitempty" mapstructure:"ephemeral_identity" structs:"ephemeral_identity"`
+
 	// If NoIdentityPolicies is true, the token will not inherit
 	// identity policies from the associated EntityID.
 	NoIdentityPolicies bool `json:"no_identity_policies" mapstructure:"no_identity_policies" structs:"no_identity_policies"`
@@ -169,6 +172,20 @@ type TokenEntry struct {
 	// CubbyholeID is the identifier of the cubbyhole storage belonging to this
 	// token
 	CubbyholeID string `json:"cubbyhole_id" mapstructure:"cubbyhole_id" structs:"cubbyhole_id" sentinel:""`
+}
+
+// ValidateIdentity rejects conflicting identity representations and validates ephemeral inputs when present.
+func (te *TokenEntry) ValidateIdentity() error {
+	if te == nil {
+		return nil
+	}
+	if te.EphemeralIdentity != nil && te.EntityID != "" {
+		return ErrEphemeralIdentityConflict
+	}
+	if te.EphemeralIdentity == nil {
+		return nil
+	}
+	return te.EphemeralIdentity.Validate()
 }
 
 // CreateClientID returns the client ID, and a boolean which is false if the clientID

@@ -8,7 +8,6 @@ import { setupRenderingTest } from 'vault/tests/helpers';
 import { render } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import { stubFeaturesAndPermissions } from 'vault/tests/helpers/components/sidebar-nav';
-import { setRunOptions } from 'ember-a11y-testing/test-support';
 import { GENERAL } from 'vault/tests/helpers/general-selectors';
 import { allFeatures } from 'core/utils/all-features';
 
@@ -25,12 +24,7 @@ module('Integration | Component | sidebar-nav-cluster', function (hooks) {
 
   hooks.beforeEach(function () {
     this.flags = this.owner.lookup('service:flags');
-    setRunOptions({
-      rules: {
-        // This is an issue with Hds::AppHeader::HomeLink
-        'aria-prohibited-attr': { enabled: false },
-      },
-    });
+    this.owner.lookup('service:currentCluster').setCluster({ name: 'vault' });
   });
 
   test('it should render nav headings', async function (assert) {
@@ -81,7 +75,6 @@ module('Integration | Component | sidebar-nav-cluster', function (hooks) {
     const links = [
       'Dashboard',
       'Secrets',
-      'Agentic security',
       'Access control',
       'Operational tools',
       'Support',
@@ -89,6 +82,7 @@ module('Integration | Component | sidebar-nav-cluster', function (hooks) {
       'Reporting',
       'Raft storage',
       'Client count',
+      'Agentic security',
     ];
     // do not add PKI-only Secrets feature as it hides Client count nav link
     const features = allFeatures().filter((feat) => feat !== 'PKI-only Secrets');
@@ -147,13 +141,12 @@ module('Integration | Component | sidebar-nav-cluster', function (hooks) {
 
   test('it should hide client counts link in chroot namespace', async function (assert) {
     this.owner.lookup('service:permissions').setPaths({
-      data: {
-        chroot_namespace: 'admin',
-        root: true,
-      },
+      chroot_namespace: 'admin',
+      root: true,
     });
     this.owner.lookup('service:currentCluster').setCluster({
       id: 'foo',
+      name: 'vault',
       anyReplicationEnabled: true,
       usingRaft: true,
       hasChrootNamespace: true,
@@ -227,5 +220,12 @@ module('Integration | Component | sidebar-nav-cluster', function (hooks) {
     await renderComponent();
 
     assert.dom(GENERAL.navLink('Support')).doesNotExist('Support link is hidden for HVD managed clusters');
+  });
+
+  test('it should show Agentic security nav link when Agentic IAM feature is enabled', async function (assert) {
+    stubFeaturesAndPermissions(this.owner, true, false, ['Agentic IAM']);
+    await renderComponent();
+
+    assert.dom(GENERAL.navLink('Agentic security')).exists('Agentic security link is visible.');
   });
 });

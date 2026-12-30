@@ -31,16 +31,30 @@ on:
       vault-version:
         required: true
         type: string
+      environment:
+        description: GitHub deployment environment providing secrets for container scenario tests.
+        required: false
+        default: ci
+        type: string
+    secrets:
+      ELEVATED_GITHUB_TOKEN:
+        required: true
+      VAULT_LICENSE:
+        required: false
+
+permissions: {}
 
 jobs:
   metadata:
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
       actions: read
       contents: read
-      id-token: write
       issues: read
       pull-requests: read
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
     outputs:
       build-date: ${{ steps.metadata.outputs.build-date }}
       is-ent-repo: ${{ steps.global-metadata.outputs.is-ent-repo }}
@@ -50,7 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.vault-revision }}
-      - uses: hashicorp/action-setup-enos@bfd47bdf7d118b9372acfaab048bcb9967026747 # v1.54
+      - uses: hashicorp/action-setup-enos@e509d19dae4f84ae971f3a782c603641b8a03b7e # v1.55
         with:
           github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - uses: ./.github/actions/metadata
@@ -81,7 +95,10 @@ jobs:
     name: run ${{ matrix.scenario.id.filter }}
     permissions:
       contents: read
-    runs-on: ${{ fromJSON(needs.metadata.outputs.is-ent-repo == 'true' && (contains(inputs.build-artifact-name, 'arm64') && '["self-hosted","ubuntu-24.04-arm64"]' || '["self-hosted","ubuntu-22.04-x64"]') || (contains(inputs.build-artifact-name, 'arm64') && '"ubuntu-22.04-arm"' || '"ubuntu-latest"')) }}
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    runs-on: ${{ contains(inputs.build-artifact-name, 'arm64') && 'ubuntu-24.04-arm' || 'custom-linux-large-vault' }}
     strategy:
       fail-fast: false # don't fail as that can skip required cleanup steps for jobs
       matrix:
@@ -92,14 +109,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download Docker Image
         id: download
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.build-artifact-name }}
           path: ./enos/support/downloads
       - if: inputs.vault-edition != 'ce'
         name: Configure license
+        env:
+          VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
         run: |
-          echo "${{ secrets.VAULT_LICENSE }}" > ./enos/support/vault.hclic || true
+          printf '%s\n' "${VAULT_LICENSE}" > ./enos/support/vault.hclic || true
       - name: Run Enos scenario
         id: run-scenario
         env:

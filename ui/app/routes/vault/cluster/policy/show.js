@@ -1,16 +1,12 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
 import Route from '@ember/routing/route';
-import UnloadModelRoute from 'vault/mixins/unload-model-route';
 import { service } from '@ember/service';
 
-/**
- * @type Class
- */
-export default Route.extend(UnloadModelRoute, {
+export default Route.extend({
   router: service(),
   api: service(),
   capabilities: service(),
@@ -19,7 +15,7 @@ export default Route.extend(UnloadModelRoute, {
     const params = this.paramsFor(this.routeName);
     const policyType = this.policyType();
     if (policyType === 'acl' && params.policy_name === 'root') {
-      return this.router.transitionTo('vault.cluster.policies', 'acl');
+      return this.router.transitionTo('vault.cluster.policies.acl');
     }
   },
 

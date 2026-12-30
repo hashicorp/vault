@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -31,7 +31,7 @@ import (
 	"github.com/hashicorp/vault/helper/constants"
 	"github.com/hashicorp/vault/helper/identity"
 	"github.com/hashicorp/vault/helper/identity/mfa"
-	"github.com/hashicorp/vault/helper/namespace"
+	"github.com/hashicorp/vault/internalshared/namespace"
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/helper/identitytpl"
 	"github.com/hashicorp/vault/sdk/helper/jsonutil"
@@ -41,7 +41,7 @@ import (
 	"github.com/hashicorp/vault/vault/quotas"
 	ttlcache "github.com/jellydator/ttlcache/v3"
 	"github.com/mitchellh/mapstructure"
-	"github.com/okta/okta-sdk-golang/v5/okta"
+	"github.com/okta/okta-sdk-golang/v6/okta"
 	otplib "github.com/pquerna/otp"
 	totplib "github.com/pquerna/otp/totp"
 )
@@ -705,6 +705,8 @@ func (b *LoginMFABackend) handleMFALoginValidate(ctx context.Context, req *logic
 	// getting the cached response Auth. We should note that the entry is
 	// removed from the queue, and if any error happens before the validation
 	// and creating a token succeed, we need to push the entry back to the queue.
+	// The push-back follows the pending limits, so it can fail; the push error
+	// is appended to the returned error.
 	cachedResponseAuth, err := b.Core.PopMFAResponseAuthByID(mfaReqID)
 	if err != nil || cachedResponseAuth == nil {
 		return logical.ErrorResponse("invalid request ID"), nil
@@ -730,8 +732,11 @@ func (b *LoginMFABackend) handleMFALoginValidate(ctx context.Context, req *logic
 	}
 
 	entity, err := b.Core.fetchEntity(cachedResponseAuth.CachedAuth.EntityID, true)
-	if err != nil || entity == nil {
+	if err != nil {
 		return nil, fmt.Errorf("MFA validation failed. entity not found: %v", err)
+	}
+	if entity == nil || entity.Disabled {
+		return logical.ErrorResponse(logical.ErrPermissionDenied.Error()), logical.ErrPermissionDenied
 	}
 
 	// finding the MFAEnforcement config that matches our ns. ns could be root as well
@@ -2173,7 +2178,7 @@ func (c *Core) validateOkta(ctx context.Context, mConfig *mfa.Config, username s
 		// the other ones are nil. This is (probably) because the structure of the returned JSON
 		// varies based on what the factor status is.
 		switch {
-		case result.UserFactorPushTransactionWaiting != nil:
+		case result.UserFactorPushTransactionWaitingNMC != nil, result.UserFactorPushTransactionWaitingNoNMC != nil:
 		case result.UserFactorPushTransaction != nil:
 			return nil
 		case result.UserFactorPushTransactionRejected != nil:

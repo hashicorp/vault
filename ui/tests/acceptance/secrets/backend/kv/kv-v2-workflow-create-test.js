@@ -26,7 +26,6 @@ module('Acceptance | kv-v2 workflow | secret and version create', function (hook
 
   hooks.beforeEach(async function () {
     this.backend = `kv-create-${uuidv4()}`;
-    this.store = this.owner.lookup('service:store');
     await login();
     await runCmd(mountEngineCmd('kv-v2', this.backend), false);
     await writeVersionedSecret(this.backend, 'app/first', 'foo', 'bar', 2);
@@ -269,7 +268,7 @@ module('Acceptance | kv-v2 workflow | secret and version create', function (hook
       const backend = this.backend;
       await visit(`/vault/secrets-engines/${backend}/kv/app%2Ffirst/details`);
       await click(PAGE.detail.versionDropdown);
-      await click(`${PAGE.detail.version(1)} a`);
+      await click(`${PAGE.detail.version(1)}`);
       assert.strictEqual(
         currentURL(),
         `/vault/secrets-engines/${backend}/kv/app%2Ffirst/details?version=1`,
@@ -822,7 +821,7 @@ module('Acceptance | kv-v2 workflow | secret and version create', function (hook
       await visit(`/vault/secrets-engines/${backend}/kv/app%2Ffirst/details`);
       assert.dom(PAGE.detail.versionDropdown).hasText('Version 2');
       await click(PAGE.detail.versionDropdown);
-      await click(`${PAGE.detail.version(1)} a`);
+      await click(`${PAGE.detail.version(1)}`);
       assert.strictEqual(
         currentURL(),
         `/vault/secrets-engines/${backend}/kv/app%2Ffirst/details?version=1`,

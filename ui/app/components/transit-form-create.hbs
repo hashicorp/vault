@@ -1,14 +1,15 @@
 {{!
-  Copyright IBM Corp. 2016, 2025
+  Copyright IBM Corp. 2016, 2026
   SPDX-License-Identifier: BUSL-1.1
 }}
 
 <form data-test-transit-create-form onsubmit={{perform this.save}}>
   <div class="box is-fullwidth is-marginless">
-    <MessageError @model={{@form}} @errorMessage={{this.errorBanner}} />
+    <MessageError @errorMessage={{this.errorBanner}} />
     <NamespaceReminder @mode="create" @noun="transit key" />
 
-    {{#each @form.formFields as |attr|}}
+    {{! formFields is rebuilt when the key type changes; keying by name keeps the TtlPicker and its state }}
+    {{#each @form.formFields key="name" as |attr|}}
       <FormField @attr={{attr}} @model={{@form}} @modelValidations={{this.modelValidations}}>
         {{#if (eq attr.name "auto_rotate_period")}}
           <div class="field">

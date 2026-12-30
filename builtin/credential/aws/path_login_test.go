@@ -17,6 +17,7 @@ import (
 	awsutilint "github.com/hashicorp/vault/internal/awsutil/v2"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBackend_pathLogin_getCallerIdentityResponse(t *testing.T) {
@@ -671,6 +672,139 @@ func TestBackend_pathLogin_IAMRoleResolution(t *testing.T) {
 	}
 }
 
+// TestBackend_pathLogin_RoleCacheCaseMismatch verifies the role cache is keyed
+// by the lowercased role name, matching storage. A mixed-case login must not
+// leave a mixed-case cache entry behind, otherwise the entry survives role
+// deletion and a later login with that casing succeeds for a deleted role.
+func TestBackend_pathLogin_RoleCacheCaseMismatch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	storage := &logical.InmemStorage{}
+	config := logical.TestBackendConfig()
+	config.StorageView = storage
+	config.System = &testSystemView{}
+
+	b, err := Backend(config)
+	require.NoError(t, err)
+	require.NoError(t, b.Setup(ctx, config))
+
+	// Stand in for the STS service.
+	ts := setupIAMTestServer()
+	defer ts.Close()
+
+	resp, err := b.HandleRequest(ctx, &logical.Request{
+		Operation: logical.UpdateOperation,
+		Path:      "config/client",
+		Storage:   storage,
+		Data: map[string]interface{}{
+			"iam_server_id_header_value": testVaultHeaderValue,
+			"sts_endpoint":               ts.URL,
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, resp != nil && resp.IsError(), "config/client failed: %#v", resp)
+
+	resp, err = b.HandleRequest(ctx, &logical.Request{
+		Operation: logical.UpdateOperation,
+		Path:      "config/identity",
+		Storage:   storage,
+		Data: map[string]interface{}{
+			"iam_alias":    "role_id",
+			"iam_metadata": []string{"account_id", "auth_type"},
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, resp != nil && resp.IsError(), "config/identity failed: %#v", resp)
+
+	// Set up the role "alice", which is cached under its lowercase name.
+	const (
+		lowerName = "alice"
+		mixedName = "ALice"
+	)
+	require.NoError(t, b.setRole(ctx, storage, lowerName, &awsRoleEntry{
+		RoleID:   "foo",
+		Version:  currentRoleStorageVersion,
+		AuthType: iamAuthType,
+	}))
+	require.NotNil(t, b.roleCache.Get(lowerName), "expected a cache entry for %q after role creation", lowerName)
+	require.Nil(t, b.roleCache.Get(mixedName), "did not expect a cache entry for %q yet", mixedName)
+
+	loginData, err := defaultLoginData()
+	require.NoError(t, err)
+	loginData["role"] = mixedName
+
+	login := func() (*logical.Response, error) {
+		return b.HandleRequest(ctx, &logical.Request{
+			Operation:  logical.UpdateOperation,
+			Path:       "login",
+			Storage:    storage,
+			Data:       loginData,
+			Connection: &logical.Connection{},
+		})
+	}
+
+	// Login with mixed casing succeeds, and must not add a mixed-case cache entry.
+	resp, err = login()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.False(t, resp.IsError(), "first login should succeed: %#v", resp)
+	require.NotNil(t, resp.Auth)
+	require.NotNil(t, b.roleCache.Get(lowerName), "expected a cache entry for %q after login", lowerName)
+	require.Nil(t, b.roleCache.Get(mixedName), "did not expect a cache entry for %q after login", mixedName)
+
+	// Delete the role using the mixed-case name.
+	resp, err = b.HandleRequest(ctx, &logical.Request{
+		Operation: logical.DeleteOperation,
+		Path:      "role/" + mixedName,
+		Storage:   storage,
+	})
+	require.NoError(t, err)
+	require.False(t, resp != nil && resp.IsError(), "role delete failed: %#v", resp)
+
+	stored, err := storage.Get(ctx, "role/"+lowerName)
+	require.NoError(t, err)
+	require.Nil(t, stored, "role should be gone from storage")
+	require.Nil(t, b.roleCache.Get(lowerName), "lowercase cache entry should be invalidated")
+	require.Nil(t, b.roleCache.Get(mixedName), "stale cache entry for %q remains after delete", mixedName)
+
+	// Login with the deleted role must fail with a role-not-found error.
+	resp, err = login()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.True(t, resp.IsError(), "login should fail for deleted role: %#v", resp.Auth)
+	require.Nil(t, resp.Auth)
+	require.ErrorContains(t, resp.Error(), "entry for role "+mixedName+" not found")
+}
+
+// TestBackend_setRole_NormalizesCacheKey verifies setRole caches under the
+// lowercased role name even when called with a mixed-case name.
+func TestBackend_setRole_NormalizesCacheKey(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	storage := &logical.InmemStorage{}
+	config := logical.TestBackendConfig()
+	config.StorageView = storage
+	config.System = &testSystemView{}
+
+	b, err := Backend(config)
+	require.NoError(t, err)
+	require.NoError(t, b.Setup(ctx, config))
+
+	require.NoError(t, b.setRole(ctx, storage, "ALice", &awsRoleEntry{
+		RoleID:   "foo",
+		Version:  currentRoleStorageVersion,
+		AuthType: iamAuthType,
+	}))
+
+	stored, err := storage.Get(ctx, "role/alice")
+	require.NoError(t, err)
+	require.NotNil(t, stored, "role should be stored under the lowercase key")
+	require.NotNil(t, b.roleCache.Get("alice"), "expected a cache entry for the lowercase name")
+	require.Nil(t, b.roleCache.Get("ALice"), "did not expect a cache entry for the mixed-case name")
+}
+
 func TestBackend_defaultAliasMetadata(t *testing.T) {
 	storage := &logical.InmemStorage{}
 	config := logical.TestBackendConfig()
@@ -862,6 +996,47 @@ func TestRegionFromHeader(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "https://sts.fake-region-1.amazonaws.com", endpoint)
 	})
+}
+
+// TestBackend_pathLogin_PKCS7Validation verifies that the size limit rejects
+// oversized inputs without rejecting valid signed identity documents.
+func TestBackend_pathLogin_PKCS7Validation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		// these first two errors are from parsing, not validating, so reaching this error
+		// means the validation passed.
+		{"short", "AAAA", "failed to parse the BER encoded PKCS#7 signature:"},
+		{"size limit", strings.Repeat("A", maxPKCS7SignatureSize), "failed to parse the BER encoded PKCS#7 signature:"},
+		{"oversized", strings.Repeat("A", maxPKCS7SignatureSize+1), "PKCS#7 signature exceeds maximum size"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			config := logical.TestBackendConfig()
+			config.StorageView = &logical.InmemStorage{}
+			b, err := Factory(ctx, config)
+			assert.NoError(t, err, "unexpected error creating backend")
+			t.Cleanup(func() { b.Cleanup(ctx) })
+
+			// fake request with just pkcs7
+			resp, err := b.HandleRequest(ctx, &logical.Request{
+				Operation: logical.UpdateOperation,
+				Path:      "login",
+				Storage:   config.StorageView,
+				Data:      map[string]any{"pkcs7": tc.input},
+			})
+			assert.ErrorContains(t, err, tc.wantErr, "reject unsafe PKCS#7 input")
+			assert.Nil(t, resp, "invalid input must not authenticate")
+		})
+	}
 }
 
 func defaultLoginData() (map[string]interface{}, error) {

@@ -23,6 +23,19 @@ var (
 	respErrEmptyName       = "empty name attribute given"
 )
 
+// writeOnlyConnectionDetails lists the connection_details keys that are
+// stored but never returned when a connection config is read. Plugins that
+// introduce a new secret field name must add it here.
+var writeOnlyConnectionDetails = []string{
+	"password",
+	"private_key",
+	"service_account_json",
+	"secret_access_key",
+	"tls_certificate_key",
+	"pem_bundle",
+	"pem_json",
+}
+
 const displayNameTruncateWarning = "username_template references .DisplayName without a " +
 	"truncate function. Consider applying the truncate function to bound the generated username length." +
 	" Example : {{.DisplayName | truncate 16}})."

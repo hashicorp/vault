@@ -18,4 +18,9 @@
   </:breadcrumbs>
 </Page::Header>
 
-<Identity::EditForm @mode="edit" @model={{this.model}} @onSave={{action "navAfterSave"}} />
+<Identity::EditForm
+  @mode="edit"
+  @model={{this.model}}
+  @onSave={{action "navAfterSave"}}
+  @cancelRoute={{if (eq this.from "list") "vault.cluster.access.identity.entities.index"}}
+/>

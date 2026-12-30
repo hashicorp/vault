@@ -5,41 +5,16 @@ binary {
   go_stdlib  = true // Scan the Go standard library used to build the binary.
   go_modules = true // Scan the Go modules included in the binary.
   osv        = true // Use the OSV vulnerability database.
-  oss_index  = true // And use OSS Index vulnerability database.
 
   triage {
     suppress {
       vulnerabilities = [
-        // GO-2022-0635 is valid. We will remove this when the ongoing migration
-        // to github.com/aws/aws-sdk-go/v2 has been completed.
-        "GO-2022-0635",
-
-        // GO-2026-5932 appears to be a false positive as it only relates to
-        // golang.org/x/crypto/openpgp, which is not in use in the project.
-        // https://pkg.go.dev/vuln/GO-2026-5932
-        "GO-2026-5932",
-
-        // GO-2026-5856 and GO-2026-4970 appear to be false positives as we're
-        // currently on Go >= 1.26.5 and >= 1.25.12 and these were fixed in
-        // those versions.
-        // https://pkg.go.dev/vuln/GO-2026-5856
-        // https://pkg.go.dev/vuln/GO-2026-4970
-        "GO-2026-5856", "GO-2026-4970",
-
-        // GO-2026-5298 appears to be a false positive as the associated
-        // Github Security Advisory shows that v0.6.1 contains the fix.
-        // The issue has been reported but the advisory has not been updated
-        // yet.
-        // https://pkg.go.dev/vuln/GO-2026-5298
-        // https://github.com/google/go-attestation/security/advisories/GHSA-9r4w-jg96-92mv
-        // https://github.com/golang/vulndb/issues/5795
-        "GO-2026-5298",
-
-        // https://hashicorp.atlassian.net/browse/PSP-3913
-        // Exempt these until the scanner can handle the boringcrypto suffix for
-        // the FIPS 140-3 builds.
-        "GO-2026-6091", "GO-2026-6088", "GO-2026-5972", "GO-2026-6218",
-        "GO-2026-6090", "GO-2026-5026", "GO-2026-6089", "GO-2026-5942"
+        // https://github.com/advisories/GHSA-qqj6-54q6-cxv6
+        // https://pkg.go.dev/vuln/GO-2026-6665
+        // gosnowflake v1 does not currently have patch for the issue, nor is
+        // clear if v1 is still actively maintained. We'll want to migrate to
+        // v2 ASAP.
+        "GHSA-qqj6-54q6-cxv6", "GO-2026-6665", "CVE-2026-86597",
       ]
     }
   }
@@ -49,6 +24,13 @@ container {
   dependencies = true // Scan any installed packages for vulnerabilities.
   osv          = true // Use the OSV vulnerability database.
 
+  plugin "trivy" {
+    scanners       = ["vuln"]
+    vuln_type      = ["os"]
+    ignore_unfixed = true
+    severity       = ["CRITICAL", "HIGH", "MEDIUM"]
+  }
+
   secrets {
     all = true
   }
@@ -56,36 +38,18 @@ container {
   triage {
     suppress {
       vulnerabilities = [
-        // GO-2022-0635 is valid. We will remove this when the ongoing migration
-        // to github.com/aws/aws-sdk-go/v2 has been completed.
-        "GO-2022-0635",
+        // https://github.com/advisories/GHSA-qqj6-54q6-cxv6
+        // https://pkg.go.dev/vuln/GO-2026-6665
+        // gosnowflake v1 does not currently have patch for the issue, nor is
+        // clear if v1 is still actively maintained. We'll want to migrate to
+        // v2 ASAP.
+        "GHSA-qqj6-54q6-cxv6", "GO-2026-6665", "CVE-2026-86597",
 
-        // GO-2026-5932 appears to be a false positive as it only relates to
-        // golang.org/x/crypto/openpgp, which is not in use in the project.
-        // https://pkg.go.dev/vuln/GO-2026-5932
-        "GO-2026-5932",
-
-        // GO-2026-5856 and GO-2026-4970 appear to be false positives as we're
-        // currently on Go >= 1.26.5 and >= 1.25.12 and these were fixed in
-        // those versions
-        // https://pkg.go.dev/vuln/GO-2026-5856
-        // https://pkg.go.dev/vuln/GO-2026-4970
-        "GO-2026-5856", "GO-2026-4970",
-
-        // GO-2026-5298 appears to be a false positive as the associated
-        // Github Security Advisory shows that v0.6.1 contains the fix.
-        // The issue has been reported but the advisory has not been updated
-        // yet.
-        // https://pkg.go.dev/vuln/GO-2026-5298
-        // https://github.com/google/go-attestation/security/advisories/GHSA-9r4w-jg96-92mv
-        // https://github.com/golang/vulndb/issues/5795
-        "GO-2026-5298",
-
-        // https://hashicorp.atlassian.net/browse/PSP-3913
-        // Exempt these until the scanner can handle the boringcrypto suffix for
-        // the FIPS 140-3 builds.
-        "GO-2026-6091", "GO-2026-6088", "GO-2026-5972", "GO-2026-6218",
-        "GO-2026-6090", "GO-2026-5026", "GO-2026-6089", "GO-2026-5942"
+        // Temporary: Alpine v3.25/main/aarch64 builder has been stalled since
+        // 2026-12-15, leaving busybox at 1.38.0-r9 on arm64 while x86_64, x86,
+        // s390x, and ppc64le already have 1.38.0-r13. Remove once Alpine
+        // publishes busybox >= 1.38.0-r13 for aarch64.
+        "CVE-2026-124747", "CVE-2026-38753", "CVE-2026-38755", "CVE-2025-60876",
       ]
 
       // The OSV scanner will trip on several packages that are included in the

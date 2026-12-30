@@ -1,10 +1,9 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
-import { set, get } from '@ember/object';
-import Ember from 'ember';
+import { set } from '@ember/object';
 import { resolve } from 'rsvp';
 import { service } from '@ember/service';
 import Route from '@ember/routing/route';
@@ -17,80 +16,39 @@ import { isValidProvider } from 'vault/utils/keymgmt-provider-utils';
 import KeymgmtKeyForm from 'vault/forms/keymgmt/key';
 import KeymgmtProviderForm from 'vault/forms/keymgmt/provider';
 import TotpKeyForm from 'vault/forms/totp/key';
-import clamp from 'vault/utils/clamp';
 import TransitKeyForm from 'vault/forms/transit/key';
+import TransitKeyResource from 'vault/resources/transit/key';
+import DatabaseConnectionForm, { normalizeDatabaseConnection } from 'vault/forms/database/connection';
+import DatabaseRoleForm, { normalizeDatabaseRole } from 'vault/forms/database/role';
 
 import SshRoleForm from 'vault/forms/ssh/role';
+import RoleAwsForm from 'vault/forms/aws-role';
 import AlphabetForm from 'vault/forms/transform/alphabet';
 import TemplateForm from 'vault/forms/transform/template';
 import RoleForm from 'vault/forms/transform/role';
 import TransformationForm from 'vault/forms/transform/transformation';
 import Form from 'vault/forms/form';
+import SecretForm from 'vault/forms/secret';
 import {
   SecretsApiKeyManagementListKmsProvidersForKeyListEnum,
   SecretsApiTransformListRolesListEnum,
 } from '@hashicorp/vault-client-typescript';
 
-// TODO: Move this into a util file or class
-const ACTION_VALUES = {
-  encrypt: {
-    isSupported: 'supports_encryption',
-    description: 'Looks up wrapping properties for the given token.',
-    glyph: 'lock-fill',
-  },
-  decrypt: {
-    isSupported: 'supports_decryption',
-    description: 'Decrypts the provided ciphertext using this key.',
-    glyph: 'mail-open',
-  },
-  datakey: {
-    isSupported: 'supports_encryption',
-    description: 'Generates a new key and value encrypted with this key.',
-    glyph: 'key',
-  },
-  rewrap: {
-    isSupported: 'supports_encryption',
-    description: 'Rewraps the ciphertext using the latest version of the named key.',
-    glyph: 'reload',
-  },
-  sign: {
-    isSupported: 'supports_signing',
-    description: 'Get the cryptographic signature of the given data.',
-    glyph: 'pencil-tool',
-  },
-  hmac: {
-    isSupported: true,
-    description: 'Generate a data digest using a hash algorithm.',
-    glyph: 'shuffle',
-  },
-  verify: {
-    isSupported: true,
-    description: 'Validate the provided signature for the given data.',
-    glyph: 'check-circle',
-  },
-  export: {
-    isSupported: 'exportable',
-    description: 'Get the named key.',
-    glyph: 'external-link',
-  },
-};
-
 /**
  * @type Class
  */
 export default Route.extend({
-  store: service(),
   router: service(),
-  pathHelp: service('path-help'),
   api: service(),
   capabilitiesService: service('capabilities'),
+  version: service(),
 
   secretParam() {
     const { secret } = this.paramsFor(this.routeName);
     return secret ? normalizePath(secret) : '';
   },
 
-  capabilities(secret, modelType) {
+  async capabilities(secret, modelType) {
     const backend = getEnginePathParam(this);
     const backendModel = this.modelFor('vault.cluster.secrets.backend');
     const backendType = getEffectiveEngineType(backendModel.engineType);
@@ -104,7 +62,8 @@ export default Route.extend({
     } else {
       path = backend + '/' + secret;
     }
-    return this.store.findRecord('capabilities', path);
+    const capabilities = await this.capabilitiesService.fetch([path], { strict: true });
+    return capabilities[path];
   },
 
   buildTransformPath(backend, secret, modelType) {
@@ -135,10 +94,10 @@ export default Route.extend({
 
   templateName: 'vault/cluster/secrets/backend/secretEditLayout',
 
-  beforeModel({ to: { queryParams } }) {
+  beforeModel() {
     const secret = this.secretParam();
     const secretEngine = this.modelFor('vault.cluster.secrets.backend');
-    return this.buildModel(secret, queryParams).then(() => {
+    return resolve().then(() => {
       const parentKey = parentKeyForKey(secret);
       const mode = this.routeName.split('.').pop();
       // for kv v2, redirect users from the old url to the new engine url (1.15.0 +)
@@ -175,23 +134,6 @@ export default Route.extend({
         return;
       }
     });
-  },
-
-  buildModel(secret, queryParams) {
-    const backend = getEnginePathParam(this);
-    const modelType = this.modelType(backend, secret, { queryParams });
-    // TODO: Remove buildModel once all remaining engine types (e.g. database, transit) are migrated
-    // to API-backed Form instances — none will need hydrateModel and this function becomes redundant.
-    const skipHydration =
-      modelType === 'secret' ||
-      modelType.startsWith('keymgmt/') ||
-      modelType.startsWith('transform') ||
-      modelType === 'totp-key' ||
-      modelType === 'role-ssh';
-    if (skipHydration) {
-      return resolve();
-    }
-    return this.pathHelp.hydrateModel(modelType, backend);
   },
 
   modelType(backend, secret, options = {}) {
@@ -311,21 +253,11 @@ export default Route.extend({
   async fetchTransitKey(name, backend) {
     const res = await this.api.secrets.transitReadKey(name, backend);
 
-    const transitModel = {
+    return new TransitKeyResource({
       backend,
       id: name,
       ...res,
-      ...this.transitEncryptionKeyVersions(
-        res.keys,
-        res.min_decryption_version,
-        res.min_encryption_version,
-        res.latest_version,
-        res.supports_signing,
-        res.supports_encryption
-      ),
-    };
-
-    return transitModel;
+    });
   },
 
   async fetchTransitKeyCapabilities(backend, name, secretModel) {
@@ -340,70 +272,6 @@ export default Route.extend({
       canUpdate: capabilities[keyPath]?.canUpdate,
       canDelete: capabilities[keyPath]?.canDelete !== false && secretModel.deletion_allowed !== false, // check deletion_allowed from the model in addition to the capability since both are required to allow deletion
     };
-  },
-
-  // TODO: Move these into separate classes or utils
-  transitEncryptionKeyVersions(
-    keys,
-    minDecryptionVersion,
-    minEncryptionVersion,
-    latestVersion,
-    supportsSigning,
-    supportsEncryption
-  ) {
-    const validKeys = Object.keys(keys);
-    const keyVersions = [];
-    const keysForEncryption = [];
-
-    // get keyVersions
-    let maxVersion = Math.max(...validKeys);
-    while (maxVersion > 0) {
-      keyVersions.unshift(maxVersion);
-      maxVersion--;
-    }
-
-    // get encryptionKeyVersions using keyVersions
-    const encryptionKeyVersions = keyVersions
-      .filter((version) => {
-        return version >= minDecryptionVersion;
-      })
-      .reverse();
-
-    // get keysForEncryption
-    const minVersion = clamp(minEncryptionVersion - 1, 0, latestVersion);
-    while (latestVersion > minVersion) {
-      keysForEncryption.push(latestVersion);
-      latestVersion--;
-    }
-
-    // get exportKeyTypes
-    const exportKeyTypes = ['hmac'];
-    if (supportsSigning) {
-      exportKeyTypes.unshift('signing');
-    }
-    if (supportsEncryption) {
-      exportKeyTypes.unshift('encryption');
-    }
-
-    return {
-      encryptionKeyVersions,
-      keyVersions,
-      keysForEncryption,
-      exportKeyTypes,
-      validKeyVersions: Object.keys(keys),
-    };
-  },
-
-  transitSupportedActions(secretModel) {
-    return Object.keys(ACTION_VALUES)
-      .filter((name) => {
-        const { isSupported } = ACTION_VALUES[name];
-        return typeof isSupported === 'boolean' || get(secretModel, isSupported);
-      })
-      .map((name) => {
-        const { description, glyph } = ACTION_VALUES[name];
-        return { name, description, glyph };
-      });
   },
 
   async fetchKeymgmtKey(backend, name) {
@@ -490,6 +358,120 @@ export default Route.extend({
     };
   },
 
+  async fetchDatabaseConnection(backend, name) {
+    try {
+      const { data } = await this.api.secrets.databaseReadConnectionConfiguration(name, backend);
+      const connection = normalizeDatabaseConnection(data, name, backend);
+      // the edit view changes the connection so it gets a form, the show view is read-only plain data
+      if (this.routeName.startsWith('vault.cluster.secrets.backend.edit')) {
+        return new DatabaseConnectionForm(connection, {
+          isNew: false,
+          isEnterprise: this.version.isEnterprise,
+        });
+      }
+      return connection;
+    } catch (error) {
+      const { message, status, response } = await this.api.parseError(error);
+      // the application route sends control group errors to the approval page
+      if (response?.isControlGroupError) throw response;
+      // preserve the status so the error substate can render the not found / forbidden views
+      throw Object.assign(new Error(message), { status, errors: [message] });
+    }
+  },
+
+  async fetchDatabaseConnectionCapabilities(backend, name) {
+    const connectionPath = this.capabilitiesService.pathFor('databaseConnection', { backend, id: name });
+    const resetPath = this.capabilitiesService.pathFor('databaseReset', { backend, id: name });
+    const rotateRootPath = this.capabilitiesService.pathFor('databaseRotateRoot', { backend, id: name });
+    const rolePath = this.capabilitiesService.pathFor('databaseRoleWildcard', { backend });
+    const staticRolePath = this.capabilitiesService.pathFor('databaseStaticRoleWildcard', { backend });
+
+    const capabilities = await this.capabilitiesService.fetch([
+      connectionPath,
+      resetPath,
+      rotateRootPath,
+      rolePath,
+      staticRolePath,
+    ]);
+    return {
+      canRead: capabilities[connectionPath]?.canRead,
+      canEdit: capabilities[connectionPath]?.canUpdate,
+      canDelete: capabilities[connectionPath]?.canDelete,
+      canReset: capabilities[resetPath]?.canUpdate || capabilities[resetPath]?.canCreate,
+      canRotateRoot: capabilities[rotateRootPath]?.canUpdate || capabilities[rotateRootPath]?.canCreate,
+      canAddRole: capabilities[rolePath]?.canCreate || capabilities[staticRolePath]?.canCreate,
+    };
+  },
+
+  // Reads a database role. A role may be static or dynamic and the route does not always know which,
+  // so both are requested unless the type is given. The edit view changes the role so it gets a form,
+  // the show view is read-only plain data.
+  async fetchDatabaseRole(backend, name, type) {
+    const readStatic = () => this.api.secrets.databaseReadStaticRole(name, backend);
+    const readDynamic = () => this.api.secrets.databaseReadRole(name, backend);
+    let staticResp, dynamicResp;
+    if (type === 'static') {
+      [staticResp] = await Promise.allSettled([readStatic()]);
+    } else if (type === 'dynamic') {
+      [dynamicResp] = await Promise.allSettled([readDynamic()]);
+    } else {
+      [staticResp, dynamicResp] = await Promise.allSettled([readStatic(), readDynamic()]);
+    }
+
+    const succeeded = [staticResp, dynamicResp].find((resp) => resp?.status === 'fulfilled');
+    if (!succeeded) {
+      const failures = [staticResp, dynamicResp].filter(Boolean);
+      const parsed = await Promise.all(failures.map((resp) => this.api.parseError(resp.reason)));
+      // the application route sends control group errors to the approval page
+      const controlGroup = parsed.find(({ response }) => response?.isControlGroupError);
+      if (controlGroup) {
+        throw controlGroup.response;
+      }
+      // prefer the error with the higher status, a 404 on one type should not hide a 403 on the other
+      const worst = parsed.reduce((a, b) => ((b.status ?? 0) > (a.status ?? 0) ? b : a));
+      // preserve the status so the error substate can render the not found / forbidden views
+      throw Object.assign(new Error(worst.message), { status: worst.status, errors: [worst.message] });
+    }
+
+    const roleType = succeeded === staticResp ? 'static' : 'dynamic';
+    const role = normalizeDatabaseRole(succeeded.value?.data, name, backend, roleType);
+    if (this.routeName.startsWith('vault.cluster.secrets.backend.edit')) {
+      return new DatabaseRoleForm(role, { isNew: false });
+    }
+    return role;
+  },
+
+  async fetchDatabaseRoleCapabilities(backend, name, type) {
+    const params = { backend, id: name };
+    const rolePath = this.capabilitiesService.pathFor(
+      type === 'static' ? 'databaseStaticRole' : 'databaseRole',
+      params
+    );
+    const credsPath = this.capabilitiesService.pathFor('databaseCreds', params);
+    const staticCredsPath = this.capabilitiesService.pathFor('databaseStaticCreds', params);
+    const rotatePath = this.capabilitiesService.pathFor('databaseRotateRole', params);
+    const dynamicWildcard = this.capabilitiesService.pathFor('databaseRoleWildcard', { backend });
+    const staticWildcard = this.capabilitiesService.pathFor('databaseStaticRoleWildcard', { backend });
+
+    const capabilities = await this.capabilitiesService.fetch([
+      rolePath,
+      credsPath,
+      staticCredsPath,
+      rotatePath,
+      dynamicWildcard,
+      staticWildcard,
+    ]);
+    return {
+      canEditRole: capabilities[rolePath]?.canUpdate,
+      canDelete: capabilities[rolePath]?.canDelete,
+      canGenerateCredentials: capabilities[credsPath]?.canRead,
+      canGetCredentials: capabilities[staticCredsPath]?.canRead,
+      canRotateRoleCredentials: capabilities[rotatePath]?.canUpdate,
+      canCreateDynamic: capabilities[dynamicWildcard]?.canCreate,
+      canCreateStatic: capabilities[staticWildcard]?.canCreate,
+    };
+  },
+
   async fetchSshRole(backend, name) {
     try {
       const { data } = await this.api.secrets.sshReadRole(name, backend);
@@ -498,6 +480,23 @@ export default Route.extend({
       const { message } = await this.api.parseError(error);
       throw new Error(message);
     }
+  },
+
+  async fetchAwsRole(backend, name) {
+    const data = await this.api.secrets.awsReadRole(name, backend);
+    return new RoleAwsForm({ ...data, name, backend }, { isNew: false });
+  },
+
+  async fetchAwsRoleCapabilities(backend, name) {
+    const rolePath = `${backend}/roles/${name}`;
+    const credentialsPath = `${backend}/creds/${name}`;
+    const capabilities = await this.capabilitiesService.fetch([rolePath, credentialsPath]);
+    return {
+      canRead: capabilities[rolePath]?.canRead,
+      canEdit: capabilities[rolePath]?.canUpdate,
+      canDelete: capabilities[rolePath]?.canDelete,
+      canGenerate: capabilities[credentialsPath]?.canUpdate,
+    };
   },
 
   async fetchSshRoleCapabilities(backend, name) {
@@ -629,25 +628,20 @@ export default Route.extend({
     };
   },
 
-  async handleSecretModelError(capabilitiesPromise, secretId, modelType, error) {
-    // capabilities is a promise proxy, not a real object
-    // to work around this we explicitly assign it to a const and await it
-    const capabilities = await capabilitiesPromise;
+  async handleSecretModelError(capabilities, secretId, modelType, error, backend) {
     // can't read the path and don't have update capability, so re-throw
     if (!capabilities.canUpdate && modelType === 'secret') {
+      set(error, 'status', 403);
       throw error;
     }
-    this.store.push({
-      data: {
-        id: secretId,
-        type: modelType,
-        attributes: {
-          failedServerRead: true,
-        },
-      },
-    });
-    const secretModel = this.store.peekRecord(modelType, secretId);
-    return secretModel;
+    return {
+      id: secretId,
+      type: modelType,
+      backend,
+      canDelete: capabilities.canDelete,
+      failedServerRead: true,
+      secretData: {},
+    };
   },
 
   async model(params, { to: { queryParams } }) {
@@ -673,18 +667,28 @@ export default Route.extend({
     } else if (modelType === 'transit-key') {
       secretModel = await this.fetchTransitKey(secret, backend);
       capabilities = await this.fetchTransitKeyCapabilities(backend, secret, secretModel);
-      secretModel.supportedActions = this.transitSupportedActions(secretModel);
-      // replace secretModel with form
-      secretModel = new TransitKeyForm(secretModel, { isNew: false });
+      if (this.routeName.startsWith('vault.cluster.secrets.backend.edit')) {
+        secretModel = new TransitKeyForm(secretModel, { isNew: false });
+      }
     } else if (modelType === 'keymgmt/key') {
       secretModel = await this.fetchKeymgmtKey(backend, secret);
       capabilities = await this.fetchKeymgmtKeyCapabilities(backend, secret);
     } else if (modelType === 'keymgmt/provider') {
       secretModel = await this.fetchKeymgmtProvider(backend, secret);
       capabilities = await this.fetchKeymgmtProviderCapabilities(backend, secret);
+    } else if (modelType === 'database/role') {
+      secretModel = await this.fetchDatabaseRole(backend, secret, type);
+      const roleType = secretModel.type;
+      capabilities = await this.fetchDatabaseRoleCapabilities(backend, secret, roleType);
+    } else if (modelType === 'database/connection') {
+      secretModel = await this.fetchDatabaseConnection(backend, secret);
+      capabilities = await this.fetchDatabaseConnectionCapabilities(backend, secret);
     } else if (modelType === 'role-ssh') {
       secretModel = await this.fetchSshRole(backend, secret);
       capabilities = await this.fetchSshRoleCapabilities(backend, secret);
+    } else if (modelType === 'role-aws') {
+      secretModel = await this.fetchAwsRole(backend, secret);
+      capabilities = await this.fetchAwsRoleCapabilities(backend, secret);
     } else if (modelType === 'transform/alphabet') {
       secretModel = await this.fetchTransformAlphabet(backend, secret);
       capabilities = await this.fetchTransformAlphabetCapabilities(backend, secret);
@@ -697,19 +701,34 @@ export default Route.extend({
     } else if (modelType === 'transform') {
       secretModel = await this.fetchTransformTransformation(backend, secret);
       capabilities = await this.fetchTransformTransformationCapabilities(backend, secret);
-    } else {
+    } else if (modelType === 'secret') {
       capabilities = await this.capabilities(secret, modelType);
       try {
-        secretModel = await this.store.queryRecord(modelType, { id: secret, backend, type });
-      } catch (err) {
-        // we've failed the read request, but if it's a kv-v1 type backend, we want to
-        // do additional checks of the capabilities
-        if (err.httpStatus === 403 && modelType === 'secret') {
-          secretModel = await this.handleSecretModelError(capabilities, secret, modelType, err);
+        const { data } = await this.api.secrets.kvV1Read(secret, backend);
+        secretModel = {
+          id: secret,
+          backend,
+          canDelete: capabilities.canDelete,
+          secretData: data || {},
+        };
+      } catch (error) {
+        const { status, response } = await this.api.parseError(error);
+        if (response?.isControlGroupError) {
+          throw response;
+        }
+        if (status === 403) {
+          secretModel = await this.handleSecretModelError(capabilities, secret, modelType, error, backend);
         } else {
-          throw err;
+          set(error, 'status', status);
+          throw error;
         }
       }
+      if (this.routeName.startsWith('vault.cluster.secrets.backend.edit')) {
+        secretModel = new SecretForm(secretModel, { isNew: false });
+      }
+    } else {
+      // An unrecognized item type, such as `keymgmt/<unknown>`, has no model to load.
+      throw { status: 404, path: `${backend}/${secret}` };
     }
 
     return {
@@ -729,12 +748,7 @@ export default Route.extend({
     // mode will be 'show', 'edit', 'create'
     const mode = this.routeName.split('.').pop().replace('-root', '');
 
-    // Form-based models (keymgmt, TOTP, SSH, transform sub-types) use Form class instances which
-    // don't have the Ember Data setProperties method.
     const isFormModel = model.secret instanceof Form;
-    if (!isFormModel) {
-      model.secret.setProperties({ backend });
-    }
 
     controller.setProperties({
       model: model.secret,
@@ -765,38 +779,6 @@ export default Route.extend({
 
     refreshModel() {
       this.refresh();
-    },
-
-    willTransition(transition) {
-      /* eslint-disable-next-line ember/no-controller-access-in-routes */
-      const { mode, model } = this.controller;
-
-      // If model is clean or deleted, continue
-      if (!model.hasDirtyAttributes || model.isDeleted) {
-        return true;
-      }
-
-      const changed = model.changedAttributes();
-      const changedKeys = Object.keys(changed);
-
-      // until we have time to move `backend` on a v1 model to a relationship,
-      // it's going to dirty the model state, so we need to look for it
-      // and explicity ignore it here
-      if (mode !== 'show' && changedKeys.length && changedKeys[0] !== 'backend') {
-        if (
-          Ember.testing ||
-          window.confirm(
-            'You have unsaved changes. Navigating away will discard these changes. Are you sure you want to discard your changes?'
-          )
-        ) {
-          model && model.rollbackAttributes();
-          return true;
-        } else {
-          transition.abort();
-          return false;
-        }
-      }
-      return this._super(...arguments);
     },
   },
 });

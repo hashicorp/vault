@@ -12,4 +12,9 @@ const (
 	TPMAuthOIDBase     = vaultOIDBase + ".1"
 	TPMAuthOIDTPMID    = TPMAuthOIDBase + ".1"
 	TPMAuthOIDRoleName = TPMAuthOIDBase + ".2"
+	// SPIFFESecretsOIDBase is the OID prefix reserved for the SPIFFE secrets engine
+	SPIFFESecretsOIDBase = vaultOIDBase + ".2"
+	// SPIFFESecretsOIDEntityID is the OtherName SAN that holds the ID of the
+	// Vault entity that minted an X.509 SVID
+	SPIFFESecretsOIDEntityID = SPIFFESecretsOIDBase + ".1"
 )

@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package vault
@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"slices"
@@ -18,7 +19,9 @@ import (
 	"github.com/hashicorp/go-secure-stdlib/parseutil"
 	"github.com/hashicorp/go-secure-stdlib/strutil"
 	"github.com/hashicorp/vault/helper/identity"
-	"github.com/hashicorp/vault/helper/namespace"
+	"github.com/hashicorp/vault/internalshared/namespace"
+	"github.com/hashicorp/vault/sdk/helper/consts"
+	"github.com/hashicorp/vault/sdk/helper/policyutil"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault/observations"
 	"github.com/mitchellh/copystructure"
@@ -36,6 +39,14 @@ type ACL struct {
 	prefixRules *radix.Tree
 
 	segmentWildcardPaths map[string]interface{}
+
+	// foldedDeny indexes only the explicit deny rules, with their paths
+	// lowercased, so a deny also applies to case variants of its path, making
+	// explicit denies case-insensitive.
+	// It is nil when no policy has a deny rule. Only the rule trees and
+	// segmentWildcardPaths are populated; it exists to reuse the matching
+	// helpers and must not be used as a general ACL.
+	foldedDeny *ACL
 
 	// root is enabled if the "root" named policy is present
 	root bool
@@ -303,7 +314,135 @@ func NewACL(ctx context.Context, policies []*Policy) (*ACL, error) {
 			}
 		}
 	}
+
+	a.buildFoldedDenyIndex()
 	return a, nil
+}
+
+// buildFoldedDenyIndex populates a.foldedDeny from the merged rules that
+// carry an explicit deny, keyed by their lowercased path.
+func (a *ACL) buildFoldedDenyIndex() {
+	folded := &ACL{
+		exactRules:           radix.New(),
+		prefixRules:          radix.New(),
+		segmentWildcardPaths: make(map[string]interface{}),
+	}
+	hasDeny := false
+
+	// safely check if a rule carries an explicit deny.
+	isDeny := func(raw interface{}) bool {
+		perms, ok := raw.(*ACLPermissions)
+		return ok && perms != nil && perms.CapabilitiesBitmap&DenyCapabilityInt > 0
+	}
+
+	copyDenies := func(from, to *radix.Tree) {
+		from.Walk(func(path string, raw interface{}) bool {
+			if isDeny(raw) {
+				to.Insert(strings.ToLower(path), raw)
+				hasDeny = true
+			}
+			return false
+		})
+	}
+	copyDenies(a.exactRules, folded.exactRules)
+	copyDenies(a.prefixRules, folded.prefixRules)
+	for path, raw := range a.segmentWildcardPaths {
+		if isDeny(raw) {
+			folded.segmentWildcardPaths[strings.ToLower(path)] = raw
+			hasDeny = true
+		}
+	}
+
+	if hasDeny {
+		a.foldedDeny = folded
+	}
+}
+
+// foldedDenyOverride returns the permissions of the most specific explicit
+// deny that matches path only after lowercasing both sides, provided it is at
+// least as specific as the rule that matched the request as written. winner
+// is the permissions AllowOperation selected for path. It returns nil when no
+// such deny exists. A less specific deny must not override a more specific
+// allow, so the usual specificity ordering still applies.
+func (a *ACL) foldedDenyOverride(path string, op logical.Operation, winner *ACLPermissions) *ACLPermissions {
+	f := a.foldedDeny
+	if f == nil {
+		return nil
+	}
+
+	// The deny index is small, so check it first and only work out which rule
+	// won when a deny actually matches.
+	deny, ok := highestPriorityDescr(f.matchingRuleDescrs(strings.ToLower(path), op))
+	if !ok {
+		return nil
+	}
+
+	// Every candidate's perms is a distinct object owned by its rule, so
+	// pointer identity finds the descriptor of the rule that won.
+	for _, d := range a.matchingRuleDescrs(path, op) {
+		if d.perms == winner {
+			if wildcardPathDescriptorComparePriority(deny, foldDescr(d)) {
+				return nil
+			}
+			return deny.perms
+		}
+	}
+
+	// The winner is always among its own candidates; failing closed keeps a
+	// future divergence from silently allowing a denied path.
+	return deny.perms
+}
+
+// matchingRuleDescrs returns every exact, prefix, and segment-wildcard rule of a
+// matching path. For LIST requests it also considers the slash-stripped form,
+// mirroring the lookups in AllowOperation.
+func (a *ACL) matchingRuleDescrs(path string, op logical.Operation) []wcPathDescr {
+	var formsBuf [2]string
+	forms := append(formsBuf[:0], path)
+	if op == logical.ListOperation && strings.HasSuffix(path, "/") {
+		forms = append(forms, strings.TrimSuffix(path, "/"))
+	}
+
+	var descrs []wcPathDescr
+	for _, form := range forms {
+		if raw, ok := a.exactRules.Get(form); ok {
+			descrs = append(descrs, exactRuleDescr(form, raw.(*ACLPermissions)))
+		}
+		descrs = a.prefixAndWCCandidatesForPath(form, descrs)
+	}
+	return descrs
+}
+
+// foldDescr returns d with its path lowercased, matching the form used by the
+// folded deny index so that specificity comparisons are not skewed by case.
+func foldDescr(d wcPathDescr) wcPathDescr {
+	// Lowercasing can change byte lengths for some non-ASCII characters, so
+	// the wildcard/glob offset must be recomputed rather than copied.
+	if d.firstWCOrGlob >= 0 && d.firstWCOrGlob <= len(d.wcPath) {
+		d.firstWCOrGlob = len(strings.ToLower(d.wcPath[:d.firstWCOrGlob]))
+	}
+	d.wcPath = strings.ToLower(d.wcPath)
+	return d
+}
+
+// exactRuleDescr describes an exact-match rule. Exact rules outrank every
+// prefix and segment-wildcard rule, which firstWCOrGlob encodes.
+func exactRuleDescr(path string, perms *ACLPermissions) wcPathDescr {
+	return wcPathDescr{firstWCOrGlob: math.MaxInt, wcPath: path, perms: perms}
+}
+
+// highestPriorityDescr returns the most specific descriptor in descrs.
+func highestPriorityDescr(descrs []wcPathDescr) (wcPathDescr, bool) {
+	if len(descrs) == 0 {
+		return wcPathDescr{}, false
+	}
+	best := descrs[0]
+	for _, d := range descrs[1:] {
+		if wildcardPathDescriptorComparePriority(best, d) {
+			best = d
+		}
+	}
+	return best, true
 }
 
 func (a *ACL) CapabilitiesAndSubscribeEventTypes(ctx context.Context, path string) (pathCapabilities []string, subscribeEventTypes []string) {
@@ -414,14 +553,27 @@ func (a *ACL) AllowOperation(ctx context.Context, req *logical.Request, capCheck
 
 	// Find an exact matching rule, look for prefix if no match
 	var capabilities uint32
+	var primaryDescrs []wcPathDescr
 	raw, ok := a.exactRules.Get(path)
 	if ok {
 		permissions = raw.(*ACLPermissions)
 		capabilities = permissions.CapabilitiesBitmap
 		goto CHECK
 	}
-	if op == logical.ListOperation {
+	// Exact-rule lookups must be slash-form-agnostic: a deny written as
+	// "sys/mounts/protected" must fire on a request for "sys/mounts/protected/"
+	// and vice-versa, because destructive system handlers normalise the path
+	// after ACL evaluation. Try the opposite slash form when the first lookup
+	// misses.
+	if strings.HasSuffix(path, "/") {
 		raw, ok = a.exactRules.Get(strings.TrimSuffix(path, "/"))
+		if ok {
+			permissions = raw.(*ACLPermissions)
+			capabilities = permissions.CapabilitiesBitmap
+			goto CHECK
+		}
+	} else {
+		raw, ok = a.exactRules.Get(path + "/")
 		if ok {
 			permissions = raw.(*ACLPermissions)
 			capabilities = permissions.CapabilitiesBitmap
@@ -470,7 +622,33 @@ func (a *ACL) AllowOperation(ctx context.Context, req *logical.Request, capCheck
 		// to the "no match" return below.
 		return
 	}
-	permissions = a.CheckAllowedFromNonExactPaths(path, false)
+	// A trailing slash creates an extra empty segment that breaks segment-wildcard
+	// matching. Also check the alternate slash form for segment-wildcard denies,
+	// but only promote a deny if it is at least as specific as the best primary
+	// result — preserving the "most-specific wins" semantics.
+	primaryDescrs = a.prefixAndWCCandidatesForPath(path, nil)
+	if len(primaryDescrs) > 0 {
+		sort.Slice(primaryDescrs, wildcardPathSpecificityLess(primaryDescrs))
+		permissions = primaryDescrs[len(primaryDescrs)-1].perms
+	}
+	if permissions == nil || permissions.CapabilitiesBitmap&DenyCapabilityInt == 0 {
+		altPath := strings.TrimSuffix(path, "/")
+		if altPath == path {
+			altPath = path + "/"
+		}
+		altDescrs := a.prefixAndWCCandidatesForPath(altPath, nil)
+		for i := range altDescrs {
+			pd := altDescrs[i]
+			if pd.isPrefix || pd.perms.CapabilitiesBitmap&DenyCapabilityInt == 0 {
+				continue
+			}
+			// Skip if less specific than the best primary result.
+			if len(primaryDescrs) == 0 || !wildcardPathDescriptorComparePriority(pd, primaryDescrs[len(primaryDescrs)-1]) {
+				permissions = pd.perms
+				break
+			}
+		}
+	}
 	if permissions != nil {
 		capabilities = permissions.CapabilitiesBitmap
 		goto CHECK
@@ -481,6 +659,14 @@ func (a *ACL) AllowOperation(ctx context.Context, req *logical.Request, capCheck
 	return
 
 CHECK:
+	// An explicit deny applies to case variants of its path, even when a
+	// broader allow rule matched the original casing.
+	if capabilities&DenyCapabilityInt == 0 {
+		if deny := a.foldedDenyOverride(path, op, permissions); deny != nil {
+			permissions = deny
+			capabilities = DenyCapabilityInt
+		}
+	}
 	// Check if the minimum permissions are met
 	// If "deny" has been explicitly set, only deny will be in the map, so we
 	// only need to check for the existence of other values
@@ -572,6 +758,7 @@ CHECK:
 		}
 
 		useLegacyMatching := os.Getenv("VAULT_LEGACY_EXACT_MATCHING_ON_LIST") != ""
+		policyMapRequest := isGitHubPolicyMapRequest(ns, req)
 
 		if len(permissions.DeniedParameters) > 0 {
 			// Check if all parameters have been denied
@@ -582,8 +769,10 @@ CHECK:
 			for parameter, value := range req.Data {
 				// Check if parameter has been explicitly denied
 				if valueSlice, ok := permissions.DeniedParameters[strings.ToLower(parameter)]; ok {
-					normalizedValue := normalizePolicyParameterValue(parameter, value)
-					if valueInDeniedParameterList(normalizedValue, valueSlice, useLegacyMatching) {
+					policyBearing := isPolicyBearingParameter(parameter, policyMapRequest)
+					canonicalizedValue := canonicalizePolicyParameterValue(policyBearing, value)
+					canonicalizedPatterns := canonicalizePolicyParameterPatterns(policyBearing, valueSlice)
+					if valueInDeniedParameterList(canonicalizedValue, canonicalizedPatterns, useLegacyMatching, policyBearing) {
 						return
 					}
 				}
@@ -609,9 +798,13 @@ CHECK:
 				return
 			}
 
-			normalizedValue := normalizePolicyParameterValue(parameter, value)
-			if ok && !valueInAllowedParameterList(normalizedValue, valueSlice, useLegacyMatching) {
-				return
+			if ok {
+				policyBearing := isPolicyBearingParameter(parameter, policyMapRequest)
+				canonicalizedValue := canonicalizePolicyParameterValue(policyBearing, value)
+				canonicalizedPatterns := canonicalizePolicyParameterPatterns(policyBearing, valueSlice)
+				if !valueInAllowedParameterList(canonicalizedValue, canonicalizedPatterns, useLegacyMatching) {
+					return
+				}
 			}
 		}
 	}
@@ -1012,40 +1205,112 @@ func (c *Core) performPolicyChecksSinglePath(ctx context.Context, acl *ACL, te *
 	return ret
 }
 
-// normalizePolicyParameterValue returns a lowercased copy of value when
-// parameter is one that Vault canonicalises to lowercase internally before
-// storing or enforcing policy names. Without this normalisation a caller can
-// bypass a denied_parameters (or allowed_parameters) constraint by submitting
-// a mixed-case variant.
-func normalizePolicyParameterValue(parameter string, value interface{}) interface{} {
-	switch strings.ToLower(parameter) {
-	case "policies", "token_policies":
-		// fall through to normalisation below
-	default:
+// policyBearingParameters is the set of request parameters whose values Vault
+// interprets as ACL policy names, and which downstream consumers canonicalize
+// (via policyutil.SanitizePolicies, policyutil.ParsePolicies, or an equivalent
+// ToLower(TrimSpace()) normalization) before storing or enforcing them.
+var policyBearingParameters = map[string]struct{}{
+	// Token and auth-method policy assignment, including the token_policies
+	// field shared by all auth methods via sdk/helper/tokenutil, and the
+	// policies field used by identity entities/groups and auth roles.
+	"policies":       {},
+	"token_policies": {},
+
+	// Token role policy sets. These determine the policies of tokens issued
+	// through the role, which may be disjoint from the caller's own policies.
+	"allowed_policies":         {},
+	"disallowed_policies":      {},
+	"allowed_policies_glob":    {},
+	"disallowed_policies_glob": {},
+
+	// Agent registry ceiling policies.
+	"ceiling_policies": {},
+
+	// Radius config policies granted to unregistered users on login.
+	"unregistered_user_policies": {},
+}
+
+// githubPolicyMapPrefixes are the mount-relative paths of the GitHub auth
+// method's policy maps. Their "value" field holds a comma-separated policy
+// list, which login canonicalizes.
+var githubPolicyMapPrefixes = []string{"map/teams/", "map/users/"}
+
+// isGitHubPolicyMapRequest reports whether req targets a GitHub policy map on a
+// builtin GitHub auth mount. "value" is too generic a name to treat as a policy
+// list on every path, so it is only policy-bearing here. Mount details come
+// from the request, so this is false when they are unset.
+func isGitHubPolicyMapRequest(ns *namespace.Namespace, req *logical.Request) bool {
+	if req.MountType != "github" ||
+		req.MountClass() != consts.PluginTypeCredential.String() ||
+		req.MountIsExternalPlugin() ||
+		req.MountPoint == "" {
+		return false
+	}
+
+	relPath, ok := strings.CutPrefix(ns.Path+req.Path, req.MountPoint)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(githubPolicyMapPrefixes, func(prefix string) bool {
+		return strings.HasPrefix(relPath, prefix)
+	})
+}
+
+// isPolicyBearingParameter reports whether the values of parameter are policy
+// names. policyMapRequest is the result of isGitHubPolicyMapRequest.
+func isPolicyBearingParameter(parameter string, policyMapRequest bool) bool {
+	parameter = strings.ToLower(parameter)
+	if _, ok := policyBearingParameters[parameter]; ok {
+		return true
+	}
+	return policyMapRequest && parameter == "value"
+}
+
+// canonicalizePolicyParameterValue returns a copy of value with every policy
+// name canonicalized, when policyBearing is true. Values are
+// canonicalized with policyutil.CanonicalizePolicyName, which is the same
+// function the downstream consumers use, so that ACL enforcement and downstream
+// behavior cannot diverge.
+func canonicalizePolicyParameterValue(policyBearing bool, value interface{}) interface{} {
+	if !policyBearing {
 		return value
 	}
+
 	switch v := value.(type) {
 	case string:
-		return strings.ToLower(v)
+		return policyutil.CanonicalizePolicyName(v)
 	case []string:
-		lowered := make([]interface{}, len(v))
+		canonicalized := make([]interface{}, len(v))
 		for i, s := range v {
-			lowered[i] = strings.ToLower(s)
+			canonicalized[i] = policyutil.CanonicalizePolicyName(s)
 		}
-		return lowered
+		return canonicalized
 	case []interface{}:
-		lowered := make([]interface{}, len(v))
+		canonicalized := make([]interface{}, len(v))
 		for i, el := range v {
 			if s, ok := el.(string); ok {
-				lowered[i] = strings.ToLower(s)
+				canonicalized[i] = policyutil.CanonicalizePolicyName(s)
 			} else {
-				lowered[i] = el
+				canonicalized[i] = el
 			}
 		}
-		return lowered
+		return canonicalized
 	default:
 		return value
 	}
+}
+
+// canonicalizePolicyParameterPatterns applies the request-side policy name
+// normalization to configured ACL patterns, including whole-list patterns.
+func canonicalizePolicyParameterPatterns(policyBearing bool, patterns []interface{}) []interface{} {
+	if !policyBearing {
+		return patterns
+	}
+	canonicalized := make([]interface{}, len(patterns))
+	for i, pattern := range patterns {
+		canonicalized[i] = canonicalizePolicyParameterValue(policyBearing, pattern)
+	}
+	return canonicalized
 }
 
 func valueInAllowedParameterList(v interface{}, list []interface{}, useLegacyMatching bool) bool {
@@ -1063,11 +1328,11 @@ func valueInAllowedParameterList(v interface{}, list []interface{}, useLegacyMat
 		return false
 	}
 
-	if vSlice, ok := v.([]interface{}); ok {
+	if vSlice, ok := v.([]interface{}); ok && len(vSlice) > 0 {
 		// when not running in legacy mode, we run a relaxed check for slices that verifies if all
 		// elements in the slice exist in the allowed list, as opposed to checking if the allowed
 		// list contains a single element that matches the entire slice (but this whole-slice match
-		// is still supported)
+		// is still supported). An empty slice is excluded so that it isn't automatically accepted.
 		for _, v := range vSlice {
 			if !valueInParameterList(v, list) {
 				return false
@@ -1079,7 +1344,9 @@ func valueInAllowedParameterList(v interface{}, list []interface{}, useLegacyMat
 		// At this point we don't know if the field is of framework.TypeCommaStringSlice, but we assume it is
 		// because failing to match a value because of it being in a comma-separated string is way more likely
 		// and worse than accidentally matching a substring of a string value.
-		if vSlice, err := parseutil.ParseCommaStringSlice(vString); err == nil {
+		// Additionally, an empty or separator only string ends up being parsed as zero elements and should not be automatically
+		// accepted by the allowed list check (unless the allowlist contains an explicit empty string) which is why we check length.
+		if vSlice, err := parseutil.ParseCommaStringSlice(vString); err == nil && len(vSlice) > 0 {
 			for _, v := range vSlice {
 				if !valueInParameterList(v, list) {
 					return false
@@ -1092,13 +1359,28 @@ func valueInAllowedParameterList(v interface{}, list []interface{}, useLegacyMat
 	return false
 }
 
-func valueInDeniedParameterList(v interface{}, list []interface{}, useLegacyMatching bool) bool {
-	// Empty list is equivalent to the item always existing in the list
+func valueInDeniedParameterList(v interface{}, list []interface{}, useLegacyMatching, policyBearing bool) bool {
 	if len(list) == 0 {
 		return true
 	}
 
-	if valueInParameterList(v, list) {
+	matches := func(value interface{}) bool {
+		if policyBearing {
+			for _, pattern := range list {
+				if policyPattern, ok := pattern.(string); ok {
+					if name, ok := value.(string); ok && policyDeniedPatternMatches(policyPattern, name) {
+						return true
+					}
+				} else if reflect.DeepEqual(pattern, value) {
+					return true
+				}
+			}
+			return false
+		}
+		return valueInParameterList(value, list)
+	}
+
+	if matches(v) {
 		return true
 	}
 
@@ -1109,8 +1391,8 @@ func valueInDeniedParameterList(v interface{}, list []interface{}, useLegacyMatc
 
 	// The new behaviour is that if any value in the slice is in the denied list, we deny.
 	if vSlice, ok := v.([]interface{}); ok {
-		for _, v := range vSlice {
-			if valueInParameterList(v, list) {
+		for _, element := range vSlice {
+			if matches(element) {
 				return true
 			}
 		}
@@ -1119,8 +1401,11 @@ func valueInDeniedParameterList(v interface{}, list []interface{}, useLegacyMatc
 		// because failing to match a value because of it being in a comma-separated string is way more likely
 		// and worse than accidentally matching a substring of a string value.
 		if vSlice, err := parseutil.ParseCommaStringSlice(vString); err == nil {
-			for _, v := range vSlice {
-				if valueInParameterList(v, list) {
+			for _, element := range vSlice {
+				if policyBearing {
+					element = policyutil.CanonicalizePolicyName(element)
+				}
+				if matches(element) {
 					return true
 				}
 			}
@@ -1128,6 +1413,27 @@ func valueInDeniedParameterList(v interface{}, list []interface{}, useLegacyMatc
 	}
 
 	return false
+}
+
+// policyDeniedPatternMatches supports interior wildcards in policy-name denials.
+// Allowlist patterns retain their existing narrower matching semantics.
+func policyDeniedPatternMatches(pattern, name string) bool {
+	if !strings.Contains(pattern, "*") {
+		return pattern == name
+	}
+	parts := strings.Split(pattern, "*")
+	if !strings.HasPrefix(name, parts[0]) {
+		return false
+	}
+	name = name[len(parts[0]):]
+	for _, part := range parts[1 : len(parts)-1] {
+		index := strings.Index(name, part)
+		if index < 0 {
+			return false
+		}
+		name = name[index+len(part):]
+	}
+	return strings.HasSuffix(name, parts[len(parts)-1])
 }
 
 func valueInParameterList(v interface{}, list []interface{}) bool {

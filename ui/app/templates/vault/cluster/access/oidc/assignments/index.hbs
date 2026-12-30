@@ -13,7 +13,7 @@
 
 {{#each this.model.assignments as |assignment|}}
   <LinkedBlock
-    class="list-item-row {{if (eq assignment 'allow_all') 'is-disabled'}}"
+    class="list-item-row {{if (eq assignment 'allow_all') 'is-builtin'}}"
     @params={{array "vault.cluster.access.oidc.assignments.assignment.details" assignment}}
     @disabled={{eq assignment "allow_all"}}
     data-test-oidc-assignment-linked-block={{assignment}}
@@ -28,9 +28,10 @@
           {{#if (eq assignment "allow_all")}}
             <div class="is-size-8">
               This is a built-in assignment that cannot be modified or deleted.
-              <DocLink @path="/vault/docs/concepts/oidc-provider#assignments">
-                Learn more
-              </DocLink>
+              <Hds::Link::Inline
+                @href={{doc-link "/vault/docs/concepts/oidc-provider#assignments"}}
+                @isHrefExternal={{true}}
+              >Learn more</Hds::Link::Inline>
             </div>
           {{/if}}
         </div>

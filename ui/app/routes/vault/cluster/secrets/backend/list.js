@@ -9,6 +9,7 @@ import Route from '@ember/routing/route';
 import { service } from '@ember/service';
 import { filterEnginesByMountCategory, isAddonEngine } from 'core/utils/all-engines-metadata';
 import { paginate } from 'core/utils/paginate-list';
+import { keyIsFolder, parentKeyForKey } from 'core/utils/key-utils';
 import { pathIsDirectory } from 'kv/utils/kv-breadcrumbs';
 import engineDisplayData from 'vault/helpers/engines-display-data';
 import { supportedSecretBackends } from 'vault/helpers/supported-secret-backends';
@@ -18,15 +19,22 @@ import { getKeymgmtProviderIcon } from 'vault/utils/keymgmt-provider-utils';
 import { getModelTypeForEngine } from 'vault/utils/model-helpers/secret-engine-helpers';
 import { normalizePath } from 'vault/utils/path-encoding-helpers';
 import { resolve } from 'rsvp';
+import RoleAwsResource from 'vault/resources/aws-role';
 import {
   SecretsApiKeyManagementListKeysListEnum,
   SecretsApiKeyManagementListKmsProvidersListEnum,
   SecretsApiTotpListKeysListEnum,
   SecretsApiSshListRolesListEnum,
+  SecretsApiAwsListRolesListEnum,
+  SecretsApiDatabaseListConnectionsListEnum,
+  SecretsApiDatabaseListRolesListEnum,
+  SecretsApiDatabaseListStaticRolesListEnum,
   SecretsApiTransformListTransformationsListEnum,
   SecretsApiTransformListRolesListEnum,
   SecretsApiTransformListTemplatesListEnum,
   SecretsApiTransformListAlphabetsListEnum,
+  SecretsApiTransitListKeysListEnum,
+  SecretsApiKvV1ListListEnum,
 } from '@hashicorp/vault-client-typescript';
 
 const SUPPORTED_BACKENDS = supportedSecretBackends();
@@ -46,12 +54,9 @@ function getValidPage(pageParam) {
 }
 
 export default Route.extend({
-  pagination: service(),
-  store: service(),
   api: service(),
   capabilitiesService: service('capabilities'),
   templateName: 'vault/cluster/secrets/backend/list',
-  pathHelp: service('path-help'),
   router: service(),
 
   queryParams: {
@@ -74,7 +79,6 @@ export default Route.extend({
   beforeModel() {
     const secret = this.secretParam();
     const backend = getEnginePathParam(this);
-    const { tab } = this.paramsFor('vault.cluster.secrets.backend.list-root');
     const secretEngine = this.modelFor('vault.cluster.secrets.backend');
     const type = secretEngine?.engineType;
     const effectiveType = getEffectiveEngineType(type);
@@ -102,24 +106,38 @@ export default Route.extend({
       // if it's KV v2 but not registered as an addon, it's type generic
       return this.router.transitionTo('vault.cluster.secrets.backend.kv.list', backend);
     }
-    const modelType = this.getModelType(effectiveType, tab);
-    // Keymgmt, TOTP, SSH, and Transform routes use API-backed forms instead of Ember Data models, so skip model hydration.
-    if (
-      effectiveType === 'keymgmt' ||
-      effectiveType === 'totp' ||
-      effectiveType === 'ssh' ||
-      effectiveType === 'transform'
-    ) {
-      return resolve();
-    }
-
-    return this.pathHelp.hydrateModel(modelType, backend).then(() => {
-      this.store.unloadAll('capabilities');
-    });
+    return resolve();
   },
 
   getModelType(type, tab) {
     return getModelTypeForEngine(type, { tab });
+  },
+
+  async fetchTransitKeys(backend, page, pageFilter) {
+    let response;
+    try {
+      response = await this.api.secrets.transitListKeys(backend, SecretsApiTransitListKeysListEnum.TRUE);
+    } catch (error) {
+      const { status } = await this.api.parseError(error);
+      if (status === 404) {
+        return paginate([], { page });
+      }
+      throw error;
+    }
+
+    const keys = response.keys || [];
+    const paths = keys.map((name) => this.capabilitiesService.pathFor('transitKey', { backend, name }));
+    const capabilities = paths.length ? await this.capabilitiesService.fetch(paths) : {};
+    const items = keys.map((name) => {
+      const path = this.capabilitiesService.pathFor('transitKey', { backend, name });
+      return {
+        id: name,
+        backend,
+        canRead: capabilities[path]?.canRead === true,
+        canEdit: capabilities[path]?.canUpdate === true,
+      };
+    });
+    return paginate(items, { page, filter: pageFilter, filterKey: 'id' });
   },
 
   async fetchTotpKeys(backend, page, pageFilter) {
@@ -141,7 +159,7 @@ export default Route.extend({
         };
       });
 
-      return paginate(items, { page, filter: pageFilter });
+      return paginate(items, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -186,7 +204,7 @@ export default Route.extend({
   async fetchKeymgmtKeys(backend, page, pageFilter) {
     try {
       const { keysList } = await this.fetchKeysWithCapabilities(backend);
-      return paginate(keysList, { page, filter: pageFilter });
+      return paginate(keysList, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -240,7 +258,7 @@ export default Route.extend({
   async fetchKeymgmtProviders(backend, page, pageFilter) {
     try {
       const { providersList } = await this.fetchProvidersWithCapabilities(backend);
-      return paginate(providersList, { page, filter: pageFilter });
+      return paginate(providersList, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -306,12 +324,142 @@ export default Route.extend({
   async fetchSshRoles(backend, page, pageFilter) {
     try {
       const roles = await this.fetchSshRolesWithCapabilities(backend);
-      return paginate(roles, { page, filter: pageFilter });
+      return paginate(roles, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
         return [];
       }
+      throw error;
+    }
+  },
+
+  async fetchDatabaseConnections(backend, page, pageFilter) {
+    try {
+      const response = await this.api.secrets.databaseListConnections(
+        backend,
+        SecretsApiDatabaseListConnectionsListEnum.TRUE
+      );
+      const names = response.keys || [];
+      // capabilities are only fetched for the connections on the current page
+      const connections = paginate(
+        names.map((name) => ({ id: name, name, backend })),
+        { page, filter: pageFilter, filterKey: 'name' }
+      );
+      const paths = connections.flatMap(({ name }) => [
+        this.capabilitiesService.pathFor('databaseConnection', { backend, id: name }),
+        this.capabilitiesService.pathFor('databaseReset', { backend, id: name }),
+        this.capabilitiesService.pathFor('databaseRotateRoot', { backend, id: name }),
+      ]);
+      const capabilities = paths.length ? await this.capabilitiesService.fetch(paths) : {};
+      // assigned in place so the pagination metadata on the array is kept
+      connections.forEach((item) => {
+        const connection = capabilities[`${backend}/config/${item.name}`];
+        const reset = capabilities[`${backend}/reset/${item.name}`];
+        const rotateRoot = capabilities[`${backend}/rotate-root/${item.name}`];
+        Object.assign(item, {
+          canEdit: connection?.canUpdate || false,
+          canReset: reset?.canUpdate || reset?.canCreate || false,
+          canRotateRoot: rotateRoot?.canUpdate || rotateRoot?.canCreate || false,
+        });
+      });
+      return connections;
+    } catch (error) {
+      const { status } = await this.api.parseError(error);
+      if (status === 404) return [];
+      throw await this.databaseListError(error);
+    }
+  },
+
+  // The application route sends control group errors to the approval page. Other errors keep their status
+  // so the error substate can render the not found / forbidden views.
+  async databaseListError(error) {
+    const { message, status, response } = await this.api.parseError(error);
+    if (response?.isControlGroupError) return response;
+    return Object.assign(new Error(message), { status, errors: [message] });
+  },
+
+  // Database roles are either static or dynamic, both are listed together and each is marked with its type.
+  // The list only fails when both requests do.
+  async fetchDatabaseRoles(backend, page, pageFilter) {
+    const [staticResp, dynamicResp] = await Promise.allSettled([
+      this.api.secrets.databaseListStaticRoles(backend, SecretsApiDatabaseListStaticRolesListEnum.TRUE),
+      this.api.secrets.databaseListRoles(backend, SecretsApiDatabaseListRolesListEnum.TRUE),
+    ]);
+
+    if (staticResp.status === 'rejected' && dynamicResp.status === 'rejected') {
+      const [staticError, dynamicError] = await Promise.all([
+        this.api.parseError(staticResp.reason),
+        this.api.parseError(dynamicResp.reason),
+      ]);
+      if (staticError.response?.isControlGroupError) throw staticError.response;
+      // Otherwise the dynamic error decides the outcome. A 404 means the backend has no roles, even when the user
+      // is not allowed to list static roles (403), so the list is empty rather than an error.
+      if (dynamicError.status === 404) return paginate([], { page });
+      throw await this.databaseListError(dynamicResp.reason);
+    }
+
+    const staticNames = staticResp.status === 'fulfilled' ? staticResp.value.keys ?? [] : [];
+    const dynamicNames = dynamicResp.status === 'fulfilled' ? dynamicResp.value.keys ?? [] : [];
+    // capabilities are only fetched for the roles on the current page
+    const roles = paginate(
+      [
+        ...staticNames.map((id) => ({ id, type: 'static', path: 'static-roles', backend })),
+        ...dynamicNames.map((id) => ({ id, type: 'dynamic', path: 'roles', backend })),
+      ],
+      { page, filter: pageFilter, filterKey: 'id' }
+    );
+
+    const paths = roles.flatMap(({ id, type }) => {
+      const params = { backend, id };
+      return [
+        this.capabilitiesService.pathFor(type === 'static' ? 'databaseStaticRole' : 'databaseRole', params),
+        this.capabilitiesService.pathFor(type === 'static' ? 'databaseStaticCreds' : 'databaseCreds', params),
+        this.capabilitiesService.pathFor('databaseRotateRole', params),
+      ];
+    });
+    const capabilities = paths.length ? await this.capabilitiesService.fetch(paths) : {};
+    // assigned in place so the pagination metadata on the array is kept
+    roles.forEach((item) => {
+      const { id, type, path } = item;
+      const role = capabilities[`${backend}/${path}/${id}`];
+      const creds = capabilities[`${backend}/${type === 'static' ? 'static-creds' : 'creds'}/${id}`];
+      const rotate = capabilities[`${backend}/rotate-role/${id}`];
+      Object.assign(item, {
+        canEditRole: role?.canUpdate || false,
+        canGenerateCredentials: type === 'dynamic' ? creds?.canRead || false : false,
+        canGetCredentials: type === 'static' ? creds?.canRead || false : false,
+        canRotateRoleCredentials: rotate?.canUpdate || false,
+      });
+    });
+    return roles;
+  },
+
+  async fetchAwsRoles(backend, page, pageFilter) {
+    try {
+      const response = await this.api.secrets.awsListRoles(backend, SecretsApiAwsListRolesListEnum.TRUE);
+      const names = response.keys || [];
+      const paths = names.flatMap((name) => [`${backend}/roles/${name}`, `${backend}/creds/${name}`]);
+      const capabilities = paths.length ? await this.capabilitiesService.fetch(paths) : {};
+      const roles = names.map((name) => {
+        const role = capabilities[`${backend}/roles/${name}`];
+        const credentials = capabilities[`${backend}/creds/${name}`];
+        return new RoleAwsResource(
+          {
+            name,
+            backend,
+            canRead: role?.canRead || false,
+            canEdit: role?.canUpdate || false,
+            canDelete: role?.canDelete || false,
+            canGenerate: credentials?.canUpdate || false,
+          },
+          this
+        );
+      });
+      return paginate(roles, { page, filter: pageFilter, filterKey: 'name' });
+    } catch (error) {
+      const { status } = await this.api.parseError(error);
+      if (status === 404) return [];
       throw error;
     }
   },
@@ -341,7 +489,7 @@ export default Route.extend({
         };
       });
 
-      return paginate(items, { page, filter: pageFilter });
+      return paginate(items, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -376,7 +524,7 @@ export default Route.extend({
         };
       });
 
-      return paginate(items, { page, filter: pageFilter });
+      return paginate(items, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -413,7 +561,7 @@ export default Route.extend({
         };
       });
 
-      return paginate(items, { page, filter: pageFilter });
+      return paginate(items, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -450,7 +598,7 @@ export default Route.extend({
         };
       });
 
-      return paginate(items, { page, filter: pageFilter });
+      return paginate(items, { page, filter: pageFilter, filterKey: 'id' });
     } catch (error) {
       const { status } = await this.api.parseError(error);
       if (status === 404) {
@@ -460,6 +608,53 @@ export default Route.extend({
     }
   },
 
+  async fetchGenericSecrets(backend, path, page, pageFilter) {
+    let keys;
+    try {
+      const response = await this.api.secrets.kvV1List(path, backend, SecretsApiKvV1ListListEnum.TRUE);
+      keys = response.keys || [];
+    } catch (error) {
+      const { status, response } = await this.api.parseError(error);
+      if (response?.isControlGroupError) {
+        throw response;
+      }
+      if (status === 404) {
+        return paginate([], { page });
+      }
+      throw error;
+    }
+
+    const items = keys.map((name) => {
+      const id = (path ? `${path}${name}` : name) || ' ';
+      const parentKey = parentKeyForKey(id);
+      return {
+        id,
+        backend,
+        isGenericSecret: true,
+        isFolder: keyIsFolder(id),
+        keyWithoutParent: id ? id.replace(parentKey || '', '') : null,
+      };
+    });
+
+    const paginationOptions = { filter: pageFilter, filterKey: 'keyWithoutParent' };
+    let pageItems = paginate(items, { ...paginationOptions, page });
+    const currentPage = pageItems.meta.lastPage ? Math.min(page, pageItems.meta.lastPage) : 1;
+    if (pageItems.meta.currentPage !== currentPage) {
+      pageItems = paginate(items, { ...paginationOptions, page: currentPage });
+    }
+
+    const paths = pageItems.map((item) => `${backend}/${item.id}`);
+    const capabilities = paths.length ? await this.capabilitiesService.fetch(paths, { strict: true }) : {};
+    pageItems.forEach((item, index) => {
+      const itemCapabilities = capabilities[paths[index]];
+      item.canRead = itemCapabilities?.canRead === true;
+      item.canEdit = itemCapabilities?.canUpdate === true;
+      item.canDelete = itemCapabilities?.canDelete === true;
+    });
+
+    return pageItems;
+  },
+
   async model(params) {
     const secret = this.secretParam() || '';
     const backend = getEnginePathParam(this);
@@ -467,9 +662,11 @@ export default Route.extend({
     const effectiveType = getEffectiveEngineType(backendModel.engineType);
     const modelType = this.getModelType(effectiveType, params.tab);
 
-    // Handle TOTP, keymgmt and ssh resources with API service
     let secrets;
-    if (effectiveType === 'totp') {
+    if (effectiveType === 'transit') {
+      secrets = await this.fetchTransitKeys(backend, getValidPage(params.page), params.pageFilter);
+      this.set('has404', false);
+    } else if (effectiveType === 'totp') {
       const page = getValidPage(params.page);
       secrets = await this.fetchTotpKeys(backend, page, params.pageFilter);
       this.set('has404', false);
@@ -481,6 +678,15 @@ export default Route.extend({
           ? await this.fetchKeymgmtProviders(backend, page, filter)
           : await this.fetchKeymgmtKeys(backend, page, filter);
 
+      this.set('has404', false);
+    } else if (modelType === 'database/connection') {
+      secrets = await this.fetchDatabaseConnections(backend, getValidPage(params.page), params.pageFilter);
+      this.set('has404', false);
+    } else if (modelType === 'database/role') {
+      secrets = await this.fetchDatabaseRoles(backend, getValidPage(params.page), params.pageFilter);
+      this.set('has404', false);
+    } else if (effectiveType === 'aws') {
+      secrets = await this.fetchAwsRoles(backend, getValidPage(params.page), params.pageFilter);
       this.set('has404', false);
     } else if (effectiveType === 'ssh') {
       const page = getValidPage(params.page);
@@ -501,23 +707,9 @@ export default Route.extend({
         secrets = await this.fetchTransformTransformations(backend, page, filter);
       }
       this.set('has404', false);
-    } else {
-      try {
-        secrets = await this.pagination.lazyPaginatedQuery(modelType, {
-          id: secret,
-          backend,
-          responsePath: 'data.keys',
-          page: getValidPage(params.page),
-          pageFilter: params.pageFilter,
-        });
-        this.set('has404', false);
-      } catch (err) {
-        if (backendModel && err.httpStatus === 404) {
-          secrets = [];
-        } else {
-          throw err;
-        }
-      }
+    } else if (modelType === 'secret') {
+      secrets = await this.fetchGenericSecrets(backend, secret, getValidPage(params.page), params.pageFilter);
+      this.set('has404', false);
     }
 
     return {
@@ -533,10 +725,6 @@ export default Route.extend({
     const backend = getEnginePathParam(this);
     const backendModel = this.modelFor('vault.cluster.secrets.backend');
     const has404 = this.has404;
-    // only clear store cache if this is a new model
-    if (secret !== controller?.baseKey?.id) {
-      this.pagination.clearDataset();
-    }
     controller.set('hasModel', true);
     controller.setProperties({
       model,
@@ -573,7 +761,7 @@ export default Route.extend({
     error(error, transition) {
       const secret = this.secretParam();
       const backend = getEnginePathParam(this);
-      const is404 = error.httpStatus === 404;
+      const is404 = error.status === 404;
       /* eslint-disable-next-line ember/no-controller-access-in-routes */
       const hasModel = this.controllerFor(this.routeName).hasModel;
 
@@ -589,15 +777,11 @@ export default Route.extend({
       return true;
     },
 
-    willTransition(transition) {
+    willTransition() {
       window.scrollTo(0, 0);
-      if (transition.targetName !== this.routeName) {
-        this.pagination.clearDataset();
-      }
       return true;
     },
     reload() {
-      this.pagination.clearDataset();
       this.refresh();
     },
   },

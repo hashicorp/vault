@@ -1,5 +1,5 @@
 /**
- * Copyright IBM Corp. 2016, 2025
+ * Copyright IBM Corp. 2016, 2026
  * SPDX-License-Identifier: BUSL-1.1
  */
 
@@ -10,6 +10,7 @@ import { service } from '@ember/service';
 
 export default class IdentityAliasesShowRoute extends Route {
   @service api;
+  @service capabilities;
 
   async model(params) {
     const { section } = params;
@@ -17,14 +18,17 @@ export default class IdentityAliasesShowRoute extends Route {
 
     if (!tabs.includes(section)) {
       const error = new Error(`Invalid section: ${section}`);
-      error.httpStatus = 404;
+      error.status = 404;
       throw error;
     }
 
     const { data } = await this.api.identity.groupReadAliasById(params.item_alias_id);
+    const { canUpdate: canEditAlias } = await this.capabilities.for('groupAliasById', {
+      id: params.item_alias_id,
+    });
 
     return hash({
-      model: { ...data, itemType: 'group-alias', identityType: 'group' },
+      model: { ...data, itemType: 'group-alias', identityType: 'group', canEditAlias },
       section,
     });
   }

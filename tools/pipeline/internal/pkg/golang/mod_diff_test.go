@@ -70,7 +70,7 @@ func Test_DiffModFiles_Equal(t *testing.T) {
 	} {
 		t.Run(desc, func(t *testing.T) {
 			t.Parallel()
-			diff, _, _, err := DiffModFiles(test.as, test.bs, test.opts)
+			diff, _, _, _, err := DiffModFiles(test.as, test.bs, test.opts)
 			require.NoError(t, err)
 			require.Nil(t, diff, "expected no diff, got:\n%v", printModDiff(diff))
 		})
@@ -413,7 +413,7 @@ func Test_DiffModFiles_Diff(t *testing.T) {
 	} {
 		t.Run(desc, func(t *testing.T) {
 			t.Parallel()
-			diff, _, _, err := DiffModFiles(as, bs, test.opts)
+			diff, _, _, _, err := DiffModFiles(as, bs, test.opts)
 			require.NoError(t, err)
 			require.NotNil(t, diff, "expected a module diff")
 			test.condition(t, diff)
@@ -551,7 +551,7 @@ func Test_DiffModFiles_ExcludeRequire(t *testing.T) {
 	} {
 		t.Run(desc, func(t *testing.T) {
 			t.Parallel()
-			diff, _, _, err := DiffModFiles(as, bs, test.opts)
+			diff, _, _, _, err := DiffModFiles(as, bs, test.opts)
 			require.NoError(t, err)
 
 			for _, path := range test.expectNoDiff {
@@ -641,7 +641,7 @@ func Test_DiffModFiles_ExcludeReplace(t *testing.T) {
 	} {
 		t.Run(desc, func(t *testing.T) {
 			t.Parallel()
-			diff, _, _, err := DiffModFiles(as, bs, test.opts)
+			diff, _, _, _, err := DiffModFiles(as, bs, test.opts)
 			require.NoError(t, err)
 
 			for _, path := range test.expectNoDiff {

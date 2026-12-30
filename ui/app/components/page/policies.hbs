@@ -87,7 +87,11 @@
         {{/if}}
       {{/if}}
       <ToolbarActions>
-        <ToolbarLink @route="vault.cluster.policies.create" @type="add" data-test-policy-create-link>
+        <ToolbarLink
+          @route={{concat "vault.cluster.policies." @policyType ".create"}}
+          @type="add"
+          data-test-policy-create-link
+        >
           Create
           {{uppercase @policyType}}
           policy
@@ -136,34 +140,26 @@
                     @hasChevron={{false}}
                     data-test-popup-menu-trigger
                   />
-                  {{#if item.updatePath.isPending}}
-                    <dd.Generic class="has-text-center">
-                      <LoadingDropdownOption />
-                    </dd.Generic>
-                  {{else}}
-                    {{#if item.capabilities.canRead}}
-                      <dd.Interactive
-                        @route="vault.cluster.policy.show"
-                        @models={{array @policyType item.name}}
-                        data-test-policy-link="show"
-                      >Details</dd.Interactive>
-                    {{/if}}
-                    {{#if item.capabilities.canUpdate}}
-                      <dd.Interactive
-                        @route="vault.cluster.policy.edit"
-                        @models={{array @policyType item.name}}
-                        data-test-policy-link="edit"
-                      >Edit</dd.Interactive>
-                    {{/if}}
-                    {{#if
-                      (and item.capabilities.canDelete (not-eq item.name "default") (not-eq item.name "default-ceiling"))
-                    }}
-                      <dd.Interactive
-                        @color="critical"
-                        data-test-confirm-action-trigger
-                        {{on "click" (fn (mut this.policyToDelete) item)}}
-                      >Delete</dd.Interactive>
-                    {{/if}}
+                  {{#if item.capabilities.canRead}}
+                    <dd.Interactive
+                      @route="vault.cluster.policy.show"
+                      @models={{array @policyType item.name}}
+                      data-test-policy-link="show"
+                    >Details</dd.Interactive>
+                  {{/if}}
+                  {{#if item.capabilities.canUpdate}}
+                    <dd.Interactive
+                      @route="vault.cluster.policy.edit"
+                      @models={{array @policyType item.name}}
+                      data-test-policy-link="edit"
+                    >Edit</dd.Interactive>
+                  {{/if}}
+                  {{#if (and item.capabilities.canDelete (not-eq item.name "default") (not-eq item.name "default-ceiling"))}}
+                    <dd.Interactive
+                      @color="critical"
+                      data-test-confirm-action-trigger
+                      {{on "click" (fn (mut this.policyToDelete) item)}}
+                    >Delete</dd.Interactive>
                   {{/if}}
                 </Hds::Dropdown>
               </LF.Item>
@@ -179,7 +175,7 @@
         <Hds::Pagination::Numbered
           @currentPage={{@model.meta.currentPage}}
           @currentPageSize={{@model.meta.pageSize}}
-          @route="vault.cluster.policies.index"
+          @route={{concat "vault.cluster.policies." @policyType ".index"}}
           @showSizeSelector={{false}}
           @totalItems={{@model.meta.totalItems}}
           @queryFunction={{this.paginationQueryParams}}
