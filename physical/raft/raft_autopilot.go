@@ -585,22 +585,34 @@ func (d *Delegate) KnownServers() map[raft.ServerID]*autopilot.Server {
 	}
 
 	// Add the leader
-	ret[raft.ServerID(d.localID)] = &autopilot.Server{
+	ret[raft.ServerID(d.localID)] = d.leaderServer()
+
+	return ret
+}
+
+// leaderServer builds the autopilot server entry for the leader. The caller
+// must hold d.l for reading. It reads the leader's fields directly rather than
+// calling UpgradeVersion and RedundancyZone: d.l is already read-locked, and a
+// second RLock while a writer is pending would deadlock.
+func (d *Delegate) leaderServer() *autopilot.Server {
+	upgradeVersion := d.upgradeVersion
+	if upgradeVersion == "" {
+		upgradeVersion = d.effectiveSDKVersion
+	}
+	return &autopilot.Server{
 		ID:          raft.ServerID(d.localID),
 		Name:        d.localID,
 		RaftVersion: raft.ProtocolVersionMax,
 		NodeStatus:  autopilot.NodeAlive,
 		NodeType:    autopilot.NodeVoter, // The leader must be a voter
 		Meta: d.meta(&FollowerState{
-			UpgradeVersion: d.UpgradeVersion(),
-			RedundancyZone: d.RedundancyZone(),
+			UpgradeVersion: upgradeVersion,
+			RedundancyZone: d.redundancyZone,
 		}),
 		Version:  d.effectiveSDKVersion,
 		Ext:      d.autopilotServerExt(nil),
 		IsLeader: true,
 	}
-
-	return ret
 }
 
 // determineRedundancyZone will return the correct redundancy zone to report for

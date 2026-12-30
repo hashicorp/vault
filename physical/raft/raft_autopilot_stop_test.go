@@ -95,22 +95,24 @@ func TestRaftBackend_StopAutopilotReleasesLockWhileWaiting(t *testing.T) {
 		close(stopDone)
 	}()
 
-	// Give StopAutopilot time to reach the wait. The old implementation held
-	// b.l here while waiting for the blocked worker; with the fix the lock is
-	// released before waiting.
-	time.Sleep(100 * time.Millisecond)
-
-	lockObservedFree := false
-	deadline := time.Now().Add(time.Second)
+	// The fix clears b.autopilot and releases b.l before waiting for the
+	// worker. Poll for b.autopilot == nil under a successful TryRLock: the old
+	// implementation holds b.l while waiting and clears the field only after
+	// the worker finishes, so this cannot pass on the old code.
+	observedCleared := false
+	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if b.l.TryLock() {
-			b.l.Unlock()
-			lockObservedFree = true
-			break
+		if b.l.TryRLock() {
+			cleared := b.autopilot == nil
+			b.l.RUnlock()
+			if cleared {
+				observedCleared = true
+				break
+			}
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if !lockObservedFree {
+	if !observedCleared {
 		t.Error("StopAutopilot holds the backend lock while waiting for a running autopilot")
 	}
 	select {
@@ -130,5 +132,49 @@ func TestRaftBackend_StopAutopilotReleasesLockWhileWaiting(t *testing.T) {
 	defer b.l.RUnlock()
 	if b.autopilot != nil {
 		t.Error("StopAutopilot did not clear the autopilot instance")
+	}
+}
+
+func TestDelegate_LeaderServerDoesNotDeadlockWithPendingWriter(t *testing.T) {
+	b := &RaftBackend{}
+	d := NewDelegate(b, nil, nil)
+	d.localID = "local"
+	d.effectiveSDKVersion = "1.0.0"
+	d.upgradeVersion = "1.1.0"
+	d.redundancyZone = "zone-a"
+
+	// KnownServers calls leaderServer while holding the backend read lock.
+	// Queue a writer, then run leaderServer: the old implementation called
+	// UpgradeVersion/RedundancyZone, which take the read lock again and block
+	// behind the pending writer.
+	b.l.RLock()
+	writerAcquired := make(chan struct{})
+	go func() {
+		b.l.Lock()
+		close(writerAcquired)
+		b.l.Unlock()
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	leaderDone := make(chan struct{})
+	var server *autopilot.Server
+	go func() {
+		server = d.leaderServer()
+		close(leaderDone)
+	}()
+	select {
+	case <-leaderDone:
+		b.l.RUnlock()
+	case <-time.After(2 * time.Second):
+		b.l.RUnlock()
+		t.Fatal("leaderServer deadlocked with a pending backend lock writer")
+	}
+	select {
+	case <-writerAcquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending backend lock writer did not acquire the lock after leaderServer returned")
+	}
+	if server == nil || server.ID != "local" || server.Version != "1.0.0" {
+		t.Fatalf("leaderServer() = %#v, want leader local at version 1.0.0", server)
 	}
 }
