@@ -1,0 +1,3 @@
+```release-note:improvement
+core/seal: Add HuaweiCloud KMS wrapper support for auto unseal
+```

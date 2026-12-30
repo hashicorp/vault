@@ -40,6 +40,7 @@ require (
 	github.com/hashicorp/go-kms-wrapping/wrappers/awskms/v4 v4.0.4
 	github.com/hashicorp/go-kms-wrapping/wrappers/azurekeyvault/v2 v2.0.16
 	github.com/hashicorp/go-kms-wrapping/wrappers/gcpckms/v2 v2.0.14
+	github.com/hashicorp/go-kms-wrapping/wrappers/huaweicloudkms/v2 v2.0.3
 	github.com/hashicorp/go-kms-wrapping/wrappers/ocikms/v2 v2.0.11
 	github.com/hashicorp/go-kms-wrapping/wrappers/transit/v2 v2.0.13
 	github.com/hashicorp/go-memdb v1.3.5
@@ -157,6 +158,7 @@ require (
 	github.com/hashicorp/golang-lru v1.0.2 // indirect
 	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/huandu/xstrings v1.5.0 // indirect
+	github.com/huaweicloud/golangsdk v0.0.0-20210831081626-d823fe11ceba // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/pgx/v5 v5.10.0 // indirect
