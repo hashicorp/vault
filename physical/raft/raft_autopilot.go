@@ -585,22 +585,34 @@ func (d *Delegate) KnownServers() map[raft.ServerID]*autopilot.Server {
 	}
 
 	// Add the leader
-	ret[raft.ServerID(d.localID)] = &autopilot.Server{
+	ret[raft.ServerID(d.localID)] = d.leaderServer()
+
+	return ret
+}
+
+// leaderServer builds the autopilot server entry for the leader. The caller
+// must hold d.l for reading. It reads the leader's fields directly rather than
+// calling UpgradeVersion and RedundancyZone: d.l is already read-locked, and a
+// second RLock while a writer is pending would deadlock.
+func (d *Delegate) leaderServer() *autopilot.Server {
+	upgradeVersion := d.upgradeVersion
+	if upgradeVersion == "" {
+		upgradeVersion = d.effectiveSDKVersion
+	}
+	return &autopilot.Server{
 		ID:          raft.ServerID(d.localID),
 		Name:        d.localID,
 		RaftVersion: raft.ProtocolVersionMax,
 		NodeStatus:  autopilot.NodeAlive,
 		NodeType:    autopilot.NodeVoter, // The leader must be a voter
 		Meta: d.meta(&FollowerState{
-			UpgradeVersion: d.UpgradeVersion(),
-			RedundancyZone: d.RedundancyZone(),
+			UpgradeVersion: upgradeVersion,
+			RedundancyZone: d.redundancyZone,
 		}),
 		Version:  d.effectiveSDKVersion,
 		Ext:      d.autopilotServerExt(nil),
 		IsLeader: true,
 	}
-
-	return ret
 }
 
 // determineRedundancyZone will return the correct redundancy zone to report for
@@ -769,10 +781,8 @@ func (b *RaftBackend) AutopilotDisabled() bool {
 	return disabled
 }
 
-func (b *RaftBackend) startFollowerHeartbeatTracker() {
-	b.l.RLock()
-	tickerCh := b.followerHeartbeatTicker.C
-	b.l.RUnlock()
+func (b *RaftBackend) startFollowerHeartbeatTracker(tickerCh <-chan time.Time, stopCh <-chan struct{}, doneCh chan<- struct{}) {
+	defer close(doneCh)
 
 	followerGauge := func(peerID string, suffix string, value float32) {
 		labels := []metrics.Label{
@@ -783,7 +793,13 @@ func (b *RaftBackend) startFollowerHeartbeatTracker() {
 		}
 		metrics.SetGaugeWithLabels([]string{"raft_storage", "follower", suffix}, value, labels)
 	}
-	for range tickerCh {
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-tickerCh:
+		}
+
 		b.l.RLock()
 		if b.raft == nil {
 			// We could be racing with teardown, which will stop the ticker
@@ -817,16 +833,39 @@ func (b *RaftBackend) startFollowerHeartbeatTracker() {
 // StopAutopilot stops a running autopilot instance. This should only be called
 // on the active node.
 func (b *RaftBackend) StopAutopilot() {
-	b.l.Lock()
-	defer b.l.Unlock()
+	b.autopilotLifecycleMu.Lock()
+	defer b.autopilotLifecycleMu.Unlock()
 
+	b.l.Lock()
 	if b.autopilot == nil {
+		b.l.Unlock()
 		return
 	}
-	stopCh := b.autopilot.Stop()
-	<-stopCh
+	autopilot := b.autopilot
 	b.autopilot = nil
-	b.followerHeartbeatTicker.Stop()
+	if b.followerHeartbeatTicker != nil {
+		b.followerHeartbeatTicker.Stop()
+		b.followerHeartbeatTicker = nil
+	}
+	stopCh := b.followerHeartbeatStopCh
+	doneCh := b.followerHeartbeatDoneCh
+	b.followerHeartbeatStopCh = nil
+	b.followerHeartbeatDoneCh = nil
+	if stopCh != nil {
+		close(stopCh)
+	}
+	b.l.Unlock()
+
+	// Wait for the autopilot workers outside b.l: they call delegate methods
+	// such as AutopilotConfig that take b.l.RLock while shutting down. Holding
+	// b.l while waiting deadlocks if a worker is in the middle of a round.
+	<-autopilot.Stop()
+
+	// StopAutopilot closes stopCh above; wait for the heartbeat tracker to
+	// acknowledge it so repeated start/stop cycles cannot leak goroutines.
+	if doneCh != nil {
+		<-doneCh
+	}
 }
 
 // AutopilotState represents the health information retrieved from autopilot.
@@ -1032,6 +1071,9 @@ type AutopilotSetupOptions struct {
 // SetupAutopilot gathers information required to configure autopilot and starts
 // it. If autopilot is disabled, this function does nothing.
 func (b *RaftBackend) SetupAutopilot(ctx context.Context, opts *AutopilotSetupOptions) {
+	b.autopilotLifecycleMu.Lock()
+	defer b.autopilotLifecycleMu.Unlock()
+
 	b.l.Lock()
 	if opts.Disable || os.Getenv("VAULT_RAFT_AUTOPILOT_DISABLE") != "" {
 		b.disableAutopilot = true
@@ -1065,13 +1107,25 @@ func (b *RaftBackend) SetupAutopilot(ctx context.Context, opts *AutopilotSetupOp
 		infoArgs = append(infoArgs, []interface{}{"update_interval", b.autopilotUpdateInterval}...)
 	}
 	delegate := NewDelegate(b, opts.PersistedStates, opts.SavePersistedStates)
-	b.autopilot = autopilot.New(b.raft, delegate, options...)
+	ap := autopilot.New(b.raft, delegate, options...)
+	b.autopilot = ap
 	b.followerStates = opts.FollowerStates
-	b.followerHeartbeatTicker = time.NewTicker(1 * time.Second)
+	if b.followerHeartbeatStopCh != nil {
+		close(b.followerHeartbeatStopCh)
+	}
+	if b.followerHeartbeatTicker != nil {
+		b.followerHeartbeatTicker.Stop()
+	}
+	ticker := time.NewTicker(1 * time.Second)
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	b.followerHeartbeatTicker = ticker
+	b.followerHeartbeatStopCh = stopCh
+	b.followerHeartbeatDoneCh = doneCh
 	b.l.Unlock()
 
 	b.logger.Info("starting autopilot", infoArgs...)
-	b.autopilot.Start(ctx)
+	ap.Start(ctx)
 
-	go b.startFollowerHeartbeatTracker()
+	go b.startFollowerHeartbeatTracker(ticker.C, stopCh, doneCh)
 }
