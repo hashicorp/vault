@@ -3769,6 +3769,114 @@ func TestBackend_URI_SANs(t *testing.T) {
 	}
 }
 
+func TestBackend_AllowedIPSANs(t *testing.T) {
+	t.Parallel()
+	b, s := CreateBackendWithStorage(t)
+
+	_, err := CBWrite(b, s, "root/generate/internal", map[string]interface{}{
+		"ttl":         "40h",
+		"common_name": "myvault.com",
+	})
+	require.NoError(t, err)
+
+	// Invalid entries in allowed_ip_sans should fail role creation.
+	resp, err := CBWrite(b, s, "roles/invalid", map[string]interface{}{
+		"allow_any_name":  true,
+		"allowed_ip_sans": "not-an-ip",
+	})
+	require.Error(t, err)
+	require.True(t, resp.IsError())
+
+	resp, err = CBWrite(b, s, "roles/invalid-cidr", map[string]interface{}{
+		"allow_any_name":  true,
+		"allowed_ip_sans": "192.0.2.0/99",
+	})
+	require.Error(t, err)
+	require.True(t, resp.IsError())
+
+	// Restrict IP SANs to specific CIDR ranges and a single IP address.
+	_, err = CBWrite(b, s, "roles/test", map[string]interface{}{
+		"allow_any_name":    true,
+		"enforce_hostnames": false,
+		"allow_ip_sans":     true,
+		"use_csr_sans":      true,
+		"key_type":          "ec",
+		"allowed_ip_sans":   "192.0.2.0/24,2001:DB8::/32,10.1.2.3",
+	})
+	require.NoError(t, err)
+
+	// Reject IPv4 outside CIDR range and non-matching single IP.
+	for _, disallowed := range []string{"127.0.0.1", "192.0.3.1", "10.1.2.4", "2001:db9::1"} {
+		_, err = CBWrite(b, s, "issue/test", map[string]interface{}{
+			"common_name": "example.com",
+			"ip_sans":     disallowed,
+			"ttl":         "1h",
+		})
+		require.Errorf(t, err, "expected ip_sans %q to be rejected", disallowed)
+	}
+
+	// Accept IPv4 inside CIDR, IPv6 inside CIDR, and exact single IP.
+	resp, err = CBWrite(b, s, "issue/test", map[string]interface{}{
+		"common_name": "example.com",
+		"ip_sans":     "192.0.2.42,2001:db8::5,10.1.2.3",
+		"ttl":         "1h",
+	})
+	require.NoError(t, err)
+	cert := parseCert(t, resp.Data["certificate"].(string))
+	require.Len(t, cert.IPAddresses, 3)
+
+	// Validate CSR IP SANs are also checked against allowed_ip_sans.
+	_, _, badCSR := generateCSR(t, &x509.CertificateRequest{
+		Subject:     pkix.Name{CommonName: "example.com"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}, "ec", 256)
+	_, err = CBWrite(b, s, "sign/test", map[string]interface{}{
+		"csr": badCSR,
+		"ttl": "1h",
+	})
+	require.Error(t, err)
+
+	_, _, goodCSR := generateCSR(t, &x509.CertificateRequest{
+		Subject:     pkix.Name{CommonName: "example.com"},
+		IPAddresses: []net.IP{net.ParseIP("192.0.2.10"), net.ParseIP("2001:db8::1")},
+	}, "ec", 256)
+	resp, err = CBWrite(b, s, "sign/test", map[string]interface{}{
+		"csr": goodCSR,
+		"ttl": "1h",
+	})
+	require.NoError(t, err)
+	cert = parseCert(t, resp.Data["certificate"].(string))
+	require.Len(t, cert.IPAddresses, 2)
+
+	// allow_ip_sans=false still blocks all IP SANs even if allowed_ip_sans is populated.
+	_, err = CBWrite(b, s, "roles/test", map[string]interface{}{
+		"allow_any_name":  true,
+		"allow_ip_sans":   false,
+		"allowed_ip_sans": "192.0.2.0/24",
+	})
+	require.NoError(t, err)
+	_, err = CBWrite(b, s, "issue/test", map[string]interface{}{
+		"common_name": "example.com",
+		"ip_sans":     "192.0.2.10",
+		"ttl":         "1h",
+	})
+	require.Error(t, err)
+
+	// Wildcard "*" permits any valid IP when allow_ip_sans is true.
+	_, err = CBWrite(b, s, "roles/test", map[string]interface{}{
+		"allow_any_name":  true,
+		"allow_ip_sans":   true,
+		"allowed_ip_sans": "*",
+	})
+	require.NoError(t, err)
+	_, err = CBWrite(b, s, "issue/test", map[string]interface{}{
+		"common_name": "example.com",
+		"ip_sans":     "127.0.0.1",
+		"ttl":         "1h",
+	})
+	require.NoError(t, err)
+}
+
 func TestBackend_AllowedURISANsTemplate(t *testing.T) {
 	t.Parallel()
 	coreConfig := &vault.CoreConfig{
@@ -4113,6 +4221,7 @@ func TestReadWriteDeleteRoles(t *testing.T) {
 		"server_flag":                        true,
 		"allow_bare_domains":                 false,
 		"allow_ip_sans":                      true,
+		"allowed_ip_sans":                    []interface{}{},
 		"ext_key_usage_oids":                 []interface{}{},
 		"allow_any_name":                     false,
 		"ext_key_usage":                      []interface{}{},

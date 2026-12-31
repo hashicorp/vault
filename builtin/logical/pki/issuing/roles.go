@@ -51,6 +51,7 @@ type RoleEntry struct {
 	AllowAnyName                  bool          `json:"allow_any_name"`
 	EnforceHostnames              bool          `json:"enforce_hostnames"`
 	AllowIPSANs                   bool          `json:"allow_ip_sans"`
+	AllowedIPSANs                 []string      `json:"allowed_ip_sans"`
 	ServerFlag                    bool          `json:"server_flag"`
 	ClientFlag                    bool          `json:"client_flag"`
 	CodeSigningFlag               bool          `json:"code_signing_flag"`
@@ -128,6 +129,7 @@ func (r *RoleEntry) ToResponseData() map[string]interface{} {
 		"allowed_uri_sans_template":          r.AllowedURISANsTemplate,
 		"enforce_hostnames":                  r.EnforceHostnames,
 		"allow_ip_sans":                      r.AllowIPSANs,
+		"allowed_ip_sans":                    r.AllowedIPSANs,
 		"server_flag":                        r.ServerFlag,
 		"client_flag":                        r.ClientFlag,
 		"code_signing_flag":                  r.CodeSigningFlag,
