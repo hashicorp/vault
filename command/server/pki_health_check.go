@@ -261,6 +261,7 @@ func (c *PKIHealthCheckCommand) Run(args []string) int {
 			c.UI.Error(fmt.Sprintf("Failed to read configuration file %v: %v", c.flagConfig, err))
 			return pkiRetUsage
 		}
+		defer contents.Close()
 
 		decoder := json.NewDecoder(contents)
 		decoder.UseNumber() // Use json.Number instead of float64 values as we are decoding to an interface{}.
