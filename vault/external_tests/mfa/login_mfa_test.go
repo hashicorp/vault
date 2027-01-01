@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package mfa
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/go-secure-stdlib/strutil"
 	"github.com/hashicorp/vault/api"
@@ -15,6 +16,9 @@ import (
 	vaulthttp "github.com/hashicorp/vault/http"
 	"github.com/hashicorp/vault/sdk/logical"
 	"github.com/hashicorp/vault/vault"
+	otplib "github.com/pquerna/otp"
+	totplib "github.com/pquerna/otp/totp"
+	"github.com/stretchr/testify/require"
 )
 
 // TestLoginMFA_Method_CRUD tests creating/reading/updating/deleting a method config for all the MFA providers
@@ -647,4 +651,183 @@ func stringSliceFromInterfaceSlice(input []interface{}) []string {
 		}
 	}
 	return result
+}
+
+// TestLoginMFA_PendingRequest_EntityDisabled verifies that an MFA validation attempt
+// fails if the entity was disabled after the first-factor login.
+func TestLoginMFA_PendingRequest_EntityDisabled(t *testing.T) {
+	t.Parallel()
+	cluster := minimal.NewTestSoloCluster(t, nil)
+	client := cluster.Cores[0].Client
+
+	err := client.Sys().EnableAuthWithOptions("userpass", &api.EnableAuthOptions{
+		Type: "userpass",
+	})
+	require.NoError(t, err)
+
+	auths, err := client.Sys().ListAuth()
+	require.NoError(t, err)
+	mountAccessor := auths["userpass/"].Accessor
+
+	totpResp, err := client.Logical().Write("identity/mfa/method/totp", map[string]interface{}{
+		"issuer":    "VaultTest",
+		"period":    10,
+		"skew":      1,
+		"algorithm": "SHA1",
+		"digits":    6,
+		"key_size":  20,
+	})
+	require.NoError(t, err)
+	methodID := totpResp.Data["method_id"].(string)
+
+	username := "test-mfa-user"
+	password := "testpassword"
+	_, err = client.Logical().Write("auth/userpass/users/"+username, map[string]interface{}{
+		"password": password,
+	})
+	require.NoError(t, err)
+
+	entityResp, err := client.Logical().Write("identity/entity", map[string]interface{}{
+		"name": "test-entity",
+	})
+	require.NoError(t, err)
+	entityID := entityResp.Data["id"].(string)
+
+	_, err = client.Logical().Write("identity/entity-alias", map[string]interface{}{
+		"name":           username,
+		"canonical_id":   entityID,
+		"mount_accessor": mountAccessor,
+	})
+	require.NoError(t, err)
+
+	keyResp, err := client.Logical().Write("identity/mfa/method/totp/admin-generate", map[string]interface{}{
+		"method_id": methodID,
+		"entity_id": entityID,
+	})
+	require.NoError(t, err)
+	keyURL := keyResp.Data["url"].(string)
+
+	_, err = client.Logical().Write("identity/mfa/login-enforcement/userpass-enforcement", map[string]interface{}{
+		"mfa_method_ids":        []string{methodID},
+		"auth_method_accessors": []string{mountAccessor},
+	})
+	require.NoError(t, err)
+
+	// First-factor login returns a pending MFA requirement.
+	loginResp, err := client.Logical().Write("auth/userpass/login/"+username, map[string]interface{}{
+		"password": password,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, loginResp)
+	require.NotNil(t, loginResp.Auth)
+	require.NotNil(t, loginResp.Auth.MFARequirement)
+	mfaReqID := loginResp.Auth.MFARequirement.MFARequestID
+	require.NotEmpty(t, mfaReqID)
+
+	_, err = client.Logical().Write("identity/entity/id/"+entityID, map[string]interface{}{
+		"disabled": true,
+	})
+	require.NoError(t, err)
+
+	totpKey, err := otplib.NewKeyFromURL(keyURL)
+	require.NoError(t, err)
+	code, err := totplib.GenerateCodeCustom(totpKey.Secret(), time.Now(), totplib.ValidateOpts{
+		Period:    10,
+		Skew:      1,
+		Digits:    otplib.DigitsSix,
+		Algorithm: otplib.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+
+	// Validating the earlier pending MFA request must fail and issue no token.
+	validateResp, err := client.Logical().Write("sys/mfa/validate", map[string]interface{}{
+		"mfa_request_id": mfaReqID,
+		"mfa_payload": map[string]interface{}{
+			methodID: []string{code},
+		},
+	})
+	require.Error(t, err)
+	require.Nil(t, validateResp)
+	require.Contains(t, err.Error(), "Code: 403")
+	require.Contains(t, err.Error(), logical.ErrPermissionDenied.Error())
+}
+
+// TestLoginMFA_PendingRequest_EntityDeleted verifies that validation denies a pending MFA challenge
+// when its entity was deleted.
+func TestLoginMFA_PendingRequest_EntityDeleted(t *testing.T) {
+	t.Parallel()
+	cluster := minimal.NewTestSoloCluster(t, nil)
+	client := cluster.Cores[0].Client
+
+	err := client.Sys().EnableAuthWithOptions("userpass", &api.EnableAuthOptions{Type: "userpass"})
+	require.NoError(t, err)
+	auths, err := client.Sys().ListAuth()
+	require.NoError(t, err)
+	mountAccessor := auths["userpass/"].Accessor
+
+	totpResp, err := client.Logical().Write("identity/mfa/method/totp", map[string]interface{}{
+		"issuer":    "VaultTest",
+		"period":    10,
+		"skew":      1,
+		"algorithm": "SHA1",
+		"digits":    6,
+		"key_size":  20,
+	})
+	require.NoError(t, err)
+	methodID := totpResp.Data["method_id"].(string)
+
+	username, password := "deleted-entity-user", "testpassword"
+	_, err = client.Logical().Write("auth/userpass/users/"+username, map[string]interface{}{
+		"password": password,
+	})
+	require.NoError(t, err)
+
+	entityResp, err := client.Logical().Write("identity/entity", map[string]interface{}{"name": "test-entity"})
+	require.NoError(t, err)
+	entityID := entityResp.Data["id"].(string)
+	_, err = client.Logical().Write("identity/entity-alias", map[string]interface{}{
+		"name":           username,
+		"canonical_id":   entityID,
+		"mount_accessor": mountAccessor,
+	})
+	require.NoError(t, err)
+
+	keyResp, err := client.Logical().Write("identity/mfa/method/totp/admin-generate", map[string]interface{}{
+		"method_id": methodID,
+		"entity_id": entityID,
+	})
+	require.NoError(t, err)
+	totpKey, err := otplib.NewKeyFromURL(keyResp.Data["url"].(string))
+	require.NoError(t, err)
+
+	_, err = client.Logical().Write("identity/mfa/login-enforcement/userpass-enforcement", map[string]interface{}{
+		"mfa_method_ids":        []string{methodID},
+		"auth_method_accessors": []string{mountAccessor},
+	})
+	require.NoError(t, err)
+	loginResp, err := client.Logical().Write("auth/userpass/login/"+username, map[string]interface{}{"password": password})
+	require.NoError(t, err)
+	require.NotNil(t, loginResp)
+	require.NotNil(t, loginResp.Auth)
+	require.NotNil(t, loginResp.Auth.MFARequirement)
+	mfaReqID := loginResp.Auth.MFARequirement.MFARequestID
+
+	_, err = client.Logical().Delete("identity/entity/id/" + entityID)
+	require.NoError(t, err)
+
+	code, err := totplib.GenerateCodeCustom(totpKey.Secret(), time.Now(), totplib.ValidateOpts{
+		Period:    10,
+		Skew:      1,
+		Digits:    otplib.DigitsSix,
+		Algorithm: otplib.AlgorithmSHA1,
+	})
+	require.NoError(t, err)
+	validateResp, err := client.Logical().Write("sys/mfa/validate", map[string]interface{}{
+		"mfa_request_id": mfaReqID,
+		"mfa_payload":    map[string]interface{}{methodID: []string{code}},
+	})
+	require.Error(t, err)
+	require.Nil(t, validateResp)
+	require.Contains(t, err.Error(), "Code: 403")
+	require.Contains(t, err.Error(), logical.ErrPermissionDenied.Error())
 }

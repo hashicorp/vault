@@ -1,4 +1,4 @@
-// Copyright IBM Corp. 2016, 2025
+// Copyright IBM Corp. 2016, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package http
@@ -48,6 +48,88 @@ func TestSysConfigState_Sanitized(t *testing.T) {
 				},
 			},
 			expectedHAStorageOutput: nil,
+		},
+		{
+			name: "raft storage omits retry_join",
+			storageConfig: &server.Storage{
+				Type: "raft",
+				Config: map[string]string{
+					"max_entry_size": "2097152",
+					"retry_join":     `[{"leader_api_addr":"https://join-marker.invalid:8200"}]`,
+				},
+			},
+			expectedStorageOutput: map[string]interface{}{
+				"type":               "raft",
+				"redirect_addr":      "",
+				"cluster_addr":       "",
+				"disable_clustering": false,
+				"raft": map[string]interface{}{
+					"max_entry_size": "2097152",
+				},
+			},
+		},
+		{
+			name: "raft storage exposes only approved params",
+			storageConfig: &server.Storage{
+				Type:              "raft",
+				RedirectAddr:      "http://127.0.0.1:8200",
+				ClusterAddr:       "http://127.0.0.1:8201",
+				DisableClustering: false,
+				Config: map[string]string{
+					"path":           "/storage/path/raft",
+					"node_id":        "raft1",
+					"log_store":      "wal",
+					"raft_wal":       "true",
+					"max_entry_size": "2097152",
+					"max_mount_and_namespace_table_entry_size": "1048576",
+					"performance_multiplier":                   "2",
+					"trailing_logs":                            "1000",
+					"snapshot_threshold":                       "8192",
+					"snapshot_interval":                        "120s",
+					"apply_delay":                              "5ms",
+					"snapshot_delay":                           "10ms",
+					"raft_log_verifier_enabled":                "true",
+					"raft_log_verification_interval":           "30s",
+					"autopilot_reconcile_interval":             "10s",
+					"autopilot_update_interval":                "2s",
+					"autopilot_upgrade_version":                "1.2.3",
+					"autopilot_redundancy_zone":                "zone-a",
+					"retry_join_as_non_voter":                  "true",
+					// not approved params, should be omitted
+					"retry_join":          `[{"leader_api_addr":"https://join-marker.invalid:8200","leader_client_cert":"cert-marker"}]`,
+					"leader_ca_cert_file": "ca-marker",
+					"leader_client_key":   "key-marker",
+					"autopilot":           "autopilot-marker",
+					"future_raft_setting": "future-marker",
+				},
+			},
+			expectedStorageOutput: map[string]interface{}{
+				"type":               "raft",
+				"redirect_addr":      "http://127.0.0.1:8200",
+				"cluster_addr":       "http://127.0.0.1:8201",
+				"disable_clustering": false,
+				"raft": map[string]interface{}{
+					"path":           "/storage/path/raft",
+					"node_id":        "raft1",
+					"log_store":      "wal",
+					"raft_wal":       "true",
+					"max_entry_size": "2097152",
+					"max_mount_and_namespace_table_entry_size": "1048576",
+					"performance_multiplier":                   "2",
+					"trailing_logs":                            "1000",
+					"snapshot_threshold":                       "8192",
+					"snapshot_interval":                        "120s",
+					"apply_delay":                              "5ms",
+					"snapshot_delay":                           "10ms",
+					"raft_log_verifier_enabled":                "true",
+					"raft_log_verification_interval":           "30s",
+					"autopilot_reconcile_interval":             "10s",
+					"autopilot_update_interval":                "2s",
+					"autopilot_upgrade_version":                "1.2.3",
+					"autopilot_redundancy_zone":                "zone-a",
+					"retry_join_as_non_voter":                  "true",
+				},
+			},
 		},
 		{
 			name: "inmem storage, no HA storage",

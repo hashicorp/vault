@@ -2797,7 +2797,7 @@ func (b *SystemBackend) internalTuneReadCommon(ctx context.Context, path string)
 	}
 
 	mountEntry := b.Core.router.MatchingMountEntry(ctx, path)
-	if mountEntry == nil || !tunePathMatchesMountTable(path, mountEntry) {
+	if !tunePathMatchesMount(ctx, path, mountEntry) {
 		b.Backend.Logger().Error("cannot fetch mount entry", "path", path)
 		lResp, err := handleError(fmt.Errorf("cannot fetch mount entry for path %q", path))
 		return nil, nil, lResp, err
@@ -2936,11 +2936,32 @@ func (t *tuneDefers) revert() {
 	}
 }
 
-// tunePathMatchesMountTable reports whether path addresses mountEntry through
-// the route prefix of the entry's own table. Tuning picks its lock and the
-// table to persist from the path prefix, so the two must agree.
-func tunePathMatchesMountTable(path string, mountEntry *MountEntry) bool {
-	return strings.HasPrefix(path, credentialRoutePrefix) == (mountEntry.Table == credentialTableType)
+// tunePathMatchesMount reports whether path, joined to the request namespace,
+// names mountEntry's own mount exactly. The router resolves paths by longest
+// prefix, so without this check a tune request for a path below a mount would
+// act on that parent mount, which the caller's ACL never authorized. The mount
+// may live in the request namespace or in a descendant namespace, but never in
+// an ancestor namespace. The route prefix must also agree with the entry's
+// table because tuning picks its lock and the table to persist from the path
+// prefix.
+func tunePathMatchesMount(ctx context.Context, path string, mountEntry *MountEntry) bool {
+	if mountEntry == nil {
+		return false
+	}
+	if strings.HasPrefix(path, credentialRoutePrefix) != (mountEntry.Table == credentialTableType) {
+		return false
+	}
+	ns, err := namespace.FromContext(ctx)
+	if err != nil {
+		return false
+	}
+	entryNS := mountEntry.Namespace()
+	// HasParent also matches the namespace itself, but the self case is checked
+	// explicitly so the guard doesn't depend on that detail.
+	if entryNS == nil || (entryNS.ID != ns.ID && !entryNS.HasParent(ns)) {
+		return false
+	}
+	return ns.Path+path == mountEntry.APIPath()
 }
 
 // handleWriteTuneCommon is used to set config settings on a path
@@ -2961,7 +2982,7 @@ func (b *SystemBackend) handleWriteTuneCommon(ctx context.Context, path string, 
 	}
 
 	mountEntry := b.Core.router.MatchingMountEntry(ctx, path)
-	if mountEntry == nil || !tunePathMatchesMountTable(path, mountEntry) {
+	if !tunePathMatchesMount(ctx, path, mountEntry) {
 		b.Backend.Logger().Error("tune failed", "error", "no mount entry found", "path", path)
 		return nil, fmt.Errorf("tune of path %q failed: no mount entry found", path)
 	}
@@ -2982,7 +3003,7 @@ func (b *SystemBackend) handleWriteTuneCommon(ctx context.Context, path string, 
 
 	// Check again after grabbing the lock
 	mountEntry = b.Core.router.MatchingMountEntry(ctx, path)
-	if mountEntry == nil || !tunePathMatchesMountTable(path, mountEntry) {
+	if !tunePathMatchesMount(ctx, path, mountEntry) {
 		b.Backend.Logger().Error("tune failed", "error", "no mount entry found", "path", path)
 		return nil, fmt.Errorf("tune of path %q failed: no mount entry found", path)
 	}

@@ -2,8 +2,9 @@
 name: enos
 
 on:
-  # Only trigger this working using workflow_call. This workflow requires many
-  # secrets that must be inherited from the caller workflow.
+  # Only trigger this workflow using workflow_call. Secrets must be explicitly
+  # passed from the caller workflow and resolved from the configured deployment
+  # environments.
   workflow_call:
     inputs:
       # The name of the artifact that we're going to use for testing. This should
@@ -40,14 +41,51 @@ on:
       vault-version:
         required: true
         type: string
+      metadata-environment:
+        description: GitHub deployment environment providing secrets for the metadata job.
+        required: false
+        default: ci
+        type: string
+      environment:
+        description: GitHub deployment environment providing secrets for the Enos scenario run job.
+        required: false
+        default: ci-infra
+        type: string
+    secrets:
+      ARTIFACTORY_BEARER_TOKEN:
+        required: true
+      AWS_ACCESS_KEY_ID_CI_11142026:
+        required: true
+      AWS_SECRET_ACCESS_KEY_CI_11142026:
+        required: true
+      AWS_ROLE_ARN_CI:
+        required: true
+      CONSUL_LICENSE:
+        required: false
+      ELEVATED_GITHUB_TOKEN:
+        required: true
+      FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL:
+        required: false
+      RADAR_LICENSE:
+        required: false
+      SSH_KEY_PRIVATE_CI:
+        required: true
+      VAULT_LICENSE:
+        required: false
+      VAULT_LICENSE_IBM:
+        required: false
+
+permissions: {}
 
 jobs:
   metadata:
-    runs-on: ${{ github.repository == 'hashicorp/vault' && 'ubuntu-latest' || fromJSON('["self-hosted","ubuntu-22.04-x64", "large"]') }}
+    runs-on: custom-linux-large-vault
     permissions:
-      id-token: write # vault-auth
       contents: read
       pull-requests: read
+    environment:
+      name: ${{ inputs.metadata-environment }}
+      deployment: false
     outputs:
       build-date: ${{ steps.metadata.outputs.build-date }}
       is-ent-repo: ${{ steps.metadata.outputs.is-ent-repo }}
@@ -57,30 +95,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.vault-revision }}
-      - if: inputs.vault-edition != 'ce'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: inputs.vault-edition != 'ce'
-        id: vault-secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
       - uses: ./.github/actions/changed-files
         id: changed-files
         with:
-          github-token: ${{ github.repository == 'hashicorp/vault' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - uses: hashicorp/action-setup-enos@e509d19dae4f84ae971f3a782c603641b8a03b7e # v1.55
         with:
-          github-token: ${{ github.repository == 'hashicorp/vault' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
       - uses: ./.github/actions/create-dynamic-config
         with:
-          github-token: ${{ github.repository == 'hashicorp/vault' && secrets.ELEVATED_GITHUB_TOKEN || steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           vault-version: ${{ inputs.vault-version }}
           vault-edition: ${{ inputs.vault-edition }}
       - id: metadata
@@ -144,82 +168,27 @@ jobs:
       fail-fast: false # don't fail as that can skip required cleanup steps for jobs
       matrix:
         include: ${{ fromJSON(needs.metadata.outputs.sample) }}
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: custom-linux-large-vault
     permissions:
-      id-token: write # vault-auth
       contents: read
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.vault-revision }}
-      - if: needs.metadata.outputs.is-ent-repo == 'true'
-        id: vault-auth
-        name: Vault Authenticate
-        run: vault-auth
-      - if: needs.metadata.outputs.is-ent-repo == 'true'
-        id: vault-secrets
-        name: Fetch Vault Secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ steps.vault-auth.outputs.addr }}
-          caCertificate: ${{ steps.vault-auth.outputs.ca_certificate }}
-          token: ${{ steps.vault-auth.outputs.token }}
-          secrets: |
-            kv/data/github/${{ github.repository }}/artifactory bearer-token | ARTIFACTORY_BEARER_TOKEN;
-            kv/data/github/${{ github.repository }}/aws access-key-id_11142026 | AWS_ACCESS_KEY_ID_CI_11142026;
-            kv/data/github/${{ github.repository }}/aws secret-access-key_11142026 | AWS_SECRET_ACCESS_KEY_CI_11142026;
-            kv/data/github/${{ github.repository }}/aws role-arn | AWS_ROLE_ARN_CI;
-            kv/data/github/${{ github.repository }}/consul license | CONSUL_LICENSE;
-            kv/data/github/${{ github.repository }}/vault-radar license | RADAR_LICENSE;
-            kv/data/github/${{ github.repository }}/slack feed-vault-enos-failures-webhook-url | SLACK_WEBHOOK_URL;
-            kv/data/github/${{ github.repository }}/enos ssh-key | SSH_KEY_PRIVATE_CI;
-            kv/data/github/${{ github.repository }}/license license_1 | VAULT_LICENSE;
-            kv/data/github/${{ github.repository }}/ibm-license license_1 | VAULT_LICENSE_IBM;
-            kv/data/github/${{ github.repository }}/github-token token | ELEVATED_GITHUB_TOKEN;
-
-      - id: secrets
-        run: |
-          if [[ "${{ needs.metadata.outputs.is-ent-repo }}" != 'true' ]]; then
-            {
-              echo 'artifactory-token=${{ secrets.ARTIFACTORY_BEARER_TOKEN }}'
-              echo 'aws-access-key-id=${{ secrets.AWS_ACCESS_KEY_ID_CI_11142026 }}'
-              echo 'aws-secret-access-key=${{ secrets.AWS_SECRET_ACCESS_KEY_CI_11142026 }}'
-              echo 'aws-role-arn=${{ secrets.AWS_ROLE_ARN_CI }}'
-              echo 'consul-license=${{ secrets.CONSUL_LICENSE }}'
-              echo 'github-token=${{ secrets.ELEVATED_GITHUB_TOKEN }}'
-              echo 'radar-license=${{ secrets.RADAR_LICENSE }}'
-              echo 'slack-webhook-url=${{ secrets.FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL }}'
-              echo 'ssh-key<<EOFSSHKEYCE'
-              echo "${{ secrets.SSH_KEY_PRIVATE_CI }}"
-              echo EOFSSHKEYCE
-              echo 'vault-license=${{ secrets.VAULT_LICENSE }}'
-              echo 'vault-license-ibm=${{ secrets.VAULT_LICENSE_IBM }}'
-           } | tee -a "$GITHUB_OUTPUT"
-          else
-            {
-              echo 'artifactory-token=${{ steps.vault-secrets.outputs.ARTIFACTORY_BEARER_TOKEN }}'
-              echo 'aws-access-key-id=${{ steps.vault-secrets.outputs.AWS_ACCESS_KEY_ID_CI_11142026 }}'
-              echo 'aws-secret-access-key=${{ steps.vault-secrets.outputs.AWS_SECRET_ACCESS_KEY_CI_11142026 }}'
-              echo 'aws-role-arn=${{ steps.vault-secrets.outputs.AWS_ROLE_ARN_CI }}'
-              echo 'consul-license=${{ steps.vault-secrets.outputs.CONSUL_LICENSE }}'
-              echo 'github-token=${{ steps.vault-secrets.outputs.ELEVATED_GITHUB_TOKEN }}'
-              echo 'radar-license=${{ steps.vault-secrets.outputs.RADAR_LICENSE }}'
-              echo 'slack-webhook-url=${{ steps.vault-secrets.outputs.SLACK_WEBHOOK_URL }}'
-              echo 'ssh-key<<EOFSSHKEYENT'
-              echo "${{ steps.vault-secrets.outputs.SSH_KEY_PRIVATE_CI }}"
-              echo EOFSSHKEYENT
-              echo 'vault-license=${{ steps.vault-secrets.outputs.VAULT_LICENSE }}'
-              echo 'vault-license-ibm=${{ steps.vault-secrets.outputs.VAULT_LICENSE_IBM }}'
-            } | tee -a "$GITHUB_OUTPUT"
-          fi
 
       - id: env
+        env:
+          ELEVATED_GITHUB_TOKEN: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
+          ARTIFACTORY_BEARER_TOKEN: ${{ secrets.ARTIFACTORY_BEARER_TOKEN }}
         run: |
           # Configure input environment variables.
           {
-            echo 'GITHUB_TOKEN=${{ steps.secrets.outputs.github-token }}'
+            echo "GITHUB_TOKEN=${ELEVATED_GITHUB_TOKEN}"
             echo 'ENOS_DEBUG_DATA_ROOT_DIR=/tmp/enos-debug-data'
-            echo 'ENOS_VAR_artifactory_token=${{ steps.secrets.outputs.artifactory-token }}'
+            echo "ENOS_VAR_artifactory_token=${ARTIFACTORY_BEARER_TOKEN}"
             echo 'ENOS_VAR_aws_region=${{ matrix.attributes.aws_region }}'
             echo 'ENOS_VAR_aws_ssh_keypair_name=${{ inputs.ssh-key-name }}'
             echo 'ENOS_VAR_aws_ssh_private_key_path=./support/private_key.pem'
@@ -242,11 +211,11 @@ jobs:
             echo 'ENOS_VAR_verify_kmip_secrets_engine=true'
             echo 'ENOS_VAR_verify_ldap_secrets_engine=false'
             echo 'ENOS_VAR_verify_log_secrets=true'
-          } | tee -a "$GITHUB_ENV"
+          } >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/set-up-go
         with:
-          github-token: ${{ steps.secrets.outputs.github-token }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           cache: "false"
 
       - name: Install LDAP client tools
@@ -261,24 +230,26 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
-          aws-access-key-id: ${{ steps.secrets.outputs.aws-access-key-id }}
-          aws-secret-access-key: ${{ steps.secrets.outputs.aws-secret-access-key }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_CI_11142026 }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_CI_11142026 }}
           aws-region: ${{ matrix.attributes.aws_region }}
-          role-to-assume: ${{ steps.secrets.outputs.aws-role-arn }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_CI }}
           role-skip-session-tagging: true
           role-duration-seconds: 3600
 
       - uses: ./.github/actions/create-dynamic-config
         with:
-          github-token: ${{ steps.secrets.outputs.github-token }}
+          github-token: ${{ secrets.ELEVATED_GITHUB_TOKEN }}
           vault-version: ${{ inputs.vault-version }}
           vault-edition: ${{ inputs.vault-edition }}
 
       - name: Prepare scenario dependencies
         id: prepare_scenario
+        env:
+          SSH_KEY_PRIVATE_CI: ${{ secrets.SSH_KEY_PRIVATE_CI }}
         run: |
           mkdir -p "./enos/support/terraform-plugin-cache"
-          echo "${{ steps.secrets.outputs.ssh-key }}" > "./enos/support/private_key.pem"
+          printf '%s\n' "${SSH_KEY_PRIVATE_CI}" > "./enos/support/private_key.pem"
           chmod 600 "./enos/support/private_key.pem"
           sha256sum "./enos/support/private_key.pem"
           du -h "./enos/support/private_key.pem"
@@ -300,18 +271,25 @@ jobs:
 
       - if: contains(inputs.sample-name, 'ent')
         name: Configure Vault licenses
+        env:
+          VAULT_LICENSE: ${{ secrets.VAULT_LICENSE }}
+          VAULT_LICENSE_IBM: ${{ secrets.VAULT_LICENSE_IBM }}
         run: |
-          echo "${{ steps.secrets.outputs.vault-license }}" > ./enos/support/vault.hclic || true
-          echo "${{ steps.secrets.outputs.vault-license-ibm }}" > ./enos/support/ibm-pao.lic || true
+          printf '%s\n' "${VAULT_LICENSE}" > ./enos/support/vault.hclic || true
+          printf '%s\n' "${VAULT_LICENSE_IBM}" > ./enos/support/ibm-pao.lic || true
 
       - if: contains(matrix.scenario.id.filter, 'consul_edition:ent')
         name: Configure Consul license
+        env:
+          CONSUL_LICENSE: ${{ secrets.CONSUL_LICENSE }}
         run: |
-          echo "${{ steps.secrets.outputs.consul-license }}" > ./enos/support/consul.hclic || true
+          printf '%s\n' "${CONSUL_LICENSE}" > ./enos/support/consul.hclic || true
 
       - name: Configure Vault Radar license
+        env:
+          RADAR_LICENSE: ${{ secrets.RADAR_LICENSE }}
         run: |
-          echo "${{ steps.secrets.outputs.radar-license }}" > ./enos/support/vault-radar.hclic || true
+          printf '%s\n' "${RADAR_LICENSE}" > ./enos/support/vault-radar.hclic || true
 
       # As many scenarios run in parallel and many PRs run in parallel, absolute
       # delta counting between resources is hard to glean a useful signal from.
@@ -513,7 +491,7 @@ jobs:
         with:
           failure-message: "enos scenario launch ${{ matrix.scenario.id.filter}} failed. \nTriggering event: `${{ github.event_name }}` \nActor: `${{ github.actor }}`"
           status: ${{ steps.run-scenario.outputs.launch-outcome == 'failure' && 'failure' || 'success' }}
-          slack-webhook-url: ${{ steps.secrets.outputs.slack-webhook-url }}
+          slack-webhook-url: ${{ secrets.FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL }}
 
       - if: ${{ always() && ! cancelled() }}
         name: Notify retry launch failed
@@ -521,7 +499,7 @@ jobs:
         with:
           failure-message: "retry enos scenario launch ${{ matrix.scenario.id.filter}} failed. \nTriggering event: `${{ github.event_name }}` \nActor: `${{ github.actor }}`"
           status: ${{ steps.run-scenario.outputs.launch-retry-attempted == 'true' && steps.run-scenario.outputs.launch-outcome == 'failure' && 'failure' || 'success' }}
-          slack-webhook-url: ${{ steps.secrets.outputs.slack-webhook-url }}
+          slack-webhook-url: ${{ secrets.FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL }}
 
       - if: ${{ always() && ! cancelled() }}
         name: Notify destroy failed
@@ -529,7 +507,7 @@ jobs:
         with:
           failure-message: "enos scenario destroy ${{ matrix.scenario.id.filter}} failed. \nTriggering event: `${{ github.event_name }}` \nActor: `${{ github.actor }}`"
           status: ${{ steps.run-scenario.outputs.destroy-outcome == 'failure' && 'failure' || 'success' }}
-          slack-webhook-url: ${{ steps.secrets.outputs.slack-webhook-url }}
+          slack-webhook-url: ${{ secrets.FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL }}
 
       - if: ${{ always() && ! cancelled() }}
         name: Notify retry destroy failed
@@ -537,4 +515,4 @@ jobs:
         with:
           failure-message: "retry enos scenario destroy ${{ matrix.scenario.id.filter}} failed. \nTriggering event: `${{ github.event_name }}` \nActor: `${{ github.actor }}`"
           status: ${{ steps.run-scenario.outputs.destroy-retry-attempted == 'true' && steps.run-scenario.outputs.destroy-outcome == 'failure' && 'failure' || 'success' }}
-          slack-webhook-url: ${{ steps.secrets.outputs.slack-webhook-url }}
+          slack-webhook-url: ${{ secrets.FEED_VAULT_ENOS_FAILURES_WEBHOOK_URL }}

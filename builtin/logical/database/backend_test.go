@@ -5,10 +5,17 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"net/url"
 	"os"
 	"reflect"
@@ -552,6 +559,91 @@ func TestBackend_connectionSanitizeElastiCacheSecretAccessKey(t *testing.T) {
 	require.Equal(t, "AKIADUMMYREPRO000001", details["access_key_id"])
 	require.Equal(t, "ap-southeast-1", details["region"])
 	require.NotContains(t, fmt.Sprintf("%v", resp.Data), secretAccessKey)
+}
+
+// TestBackend_connectionSanitizeTLSKeyMaterial verifies that reading a
+// connection config never returns client TLS private key material for the
+// MongoDB, MySQL, Cassandra and InfluxDB plugins.
+func TestBackend_connectionSanitizeTLSKeyMaterial(t *testing.T) {
+	t.Parallel()
+	cluster, _ := getCluster(t)
+	client := cluster.Cores[0].Client.Logical()
+
+	_, err := client.Write("sys/mounts/database", map[string]interface{}{"type": "database"})
+	require.NoError(t, err)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test-client"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	bundle := string(certPEM) + string(keyPEM)
+
+	// pem_json holds the same material as a JSON object, as accepted by the
+	// Cassandra and InfluxDB plugins.
+	jsonBytes, err := json.Marshal(map[string]string{
+		"certificate": string(certPEM),
+		"private_key": string(keyPEM),
+	})
+	require.NoError(t, err)
+	bundleJSON := string(jsonBytes)
+
+	tests := []struct {
+		name   string
+		plugin string
+		field  string
+		value  string
+		config map[string]interface{}
+	}{
+		{"mongodb", "mongodb-database-plugin", "tls_certificate_key", bundle, map[string]interface{}{
+			"connection_url": "mongodb://localhost:27017/admin",
+		}},
+		{"mysql", "mysql-database-plugin", "tls_certificate_key", bundle, map[string]interface{}{
+			"connection_url": "{{username}}:{{password}}@tcp(localhost:3306)/",
+		}},
+		{"cassandra-bundle", "cassandra-database-plugin", "pem_bundle", bundle, map[string]interface{}{
+			"hosts": "127.0.0.1", "username": "u", "password": "p",
+		}},
+		{"cassandra-json", "cassandra-database-plugin", "pem_json", bundleJSON, map[string]interface{}{
+			"hosts": "127.0.0.1", "username": "u", "password": "p",
+		}},
+		{"influxdb-bundle", "influxdb-database-plugin", "pem_bundle", bundle, map[string]interface{}{
+			"host": "localhost", "username": "u", "password": "p",
+		}},
+		{"influxdb-json", "influxdb-database-plugin", "pem_json", bundleJSON, map[string]interface{}{
+			"host": "localhost", "username": "u", "password": "p",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := map[string]interface{}{
+				"plugin_name":       tt.plugin,
+				"allowed_roles":     []string{"*"},
+				"verify_connection": false,
+				tt.field:            tt.value,
+			}
+			for k, v := range tt.config {
+				cfg[k] = v
+			}
+			_, err := client.Write("database/config/"+tt.name, cfg)
+			require.NoError(t, err)
+
+			resp, err := client.Read("database/config/" + tt.name)
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			details, ok := resp.Data["connection_details"].(map[string]interface{})
+			require.True(t, ok)
+			require.NotContains(t, details, tt.field)
+			require.NotContains(t, fmt.Sprintf("%v", resp.Data), "PRIVATE KEY")
+		})
+	}
 }
 
 func TestBackend_roleCrud(t *testing.T) {

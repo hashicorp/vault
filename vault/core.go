@@ -4850,6 +4850,55 @@ func (c *Core) DetermineRoleFromLoginRequestFromReader(ctx context.Context, moun
 	return c.doResolveRoleLocked(ctx, mountPoint, data, conn, header)
 }
 
+// Vault credentials must be filtered independently of the header used to authenticate.
+func (c *Core) withoutVaultBearerTokens(ctx context.Context, header http.Header) http.Header {
+	authzHeaders := header["Authorization"]
+	filteredHeaders := make([]string, 0, len(authzHeaders))
+	lookupResults := make(map[string]bool)
+	for _, v := range authzHeaders {
+		scheme, token, ok := strings.Cut(v, " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") {
+			filteredHeaders = append(filteredHeaders, v)
+			continue
+		}
+
+		token = strings.TrimSpace(token)
+		switch {
+		case token == "":
+		case IsServiceToken(token), IsBatchToken(token):
+			continue
+		default:
+			strip, lookedUp := lookupResults[token]
+			if !lookedUp {
+				entry, err := c.LookupToken(ctx, token)
+				switch {
+				case errors.Is(err, logical.ErrInvalidRequest):
+					// Lookup reports rejected JWTs this way; the plugin may accept them.
+				case err != nil:
+					c.logger.Debug("withholding bearer credential from role resolution after token lookup failure")
+					strip = true
+				default:
+					strip = entry != nil || IsOAuthJwt(token)
+				}
+				lookupResults[token] = strip
+			}
+			if strip {
+				continue
+			}
+		}
+
+		filteredHeaders = append(filteredHeaders, v)
+	}
+
+	if len(filteredHeaders) == len(authzHeaders) {
+		return header
+	}
+
+	filtered := header.Clone()
+	filtered["Authorization"] = filteredHeaders
+	return filtered
+}
+
 // doResolveRoleLocked does a resolve role request on the matching backend.
 // Callers should have a read lock on c.authLock.
 func (c *Core) doResolveRoleLocked(ctx context.Context, mountPoint string, data map[string]interface{}, conn *logical.Connection, headers http.Header) string {
@@ -4873,7 +4922,7 @@ func (c *Core) doResolveRoleLocked(ctx context.Context, mountPoint string, data 
 		Connection: conn,
 	}
 	if len(passthroughRequestHeaders) > 0 {
-		req.Headers = filteredHeaders(headers, passthroughRequestHeaders, deniedPassthroughRequestHeaders)
+		req.Headers = c.withoutVaultBearerTokens(ctx, filteredHeaders(headers, passthroughRequestHeaders, deniedPassthroughRequestHeaders))
 	}
 	resp, err := be.HandleRequest(ctx, req)
 	if err != nil || resp == nil || resp.Data == nil || resp.Data["role"] == nil {

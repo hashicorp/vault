@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/hashicorp/vault/command/client/agent/config"
 	"github.com/hashicorp/vault/sdk/helper/logging"
 	"github.com/hashicorp/vault/sdk/helper/pointerutil"
+	"github.com/stretchr/testify/require"
 )
 
 func fakeVaultServer(t *testing.T) *httptest.Server {
@@ -557,6 +560,111 @@ func TestExecServer_LogFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExecServer_RunnerRestartDoesNotWriteSecretsToStdout verifies that when
+// the template runner fails and exec.Server creates a replacement, the
+// replacement does not print rendered env_template contents to stdout.
+//
+// This test replaces os.Stdout, so it must not run in parallel.
+func TestExecServer_RunnerRestartDoesNotWriteSecretsToStdout(t *testing.T) {
+	const canary = "runner-restart-canary-s3cr3t"
+
+	var credsRequests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/kv/my-app/creds", func(w http.ResponseWriter, r *http.Request) {
+		// Fail only the first read so the first runner reports an error and
+		// exec.Server restarts it. A 4xx is used because the Vault client
+		// transparently retries 5xx responses, which would hide the failure.
+		if credsRequests.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"errors":["simulated failure"]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"data":{"data":{"password":%q}}}`, canary)
+	})
+	fakeVault := httptest.NewServer(mux)
+	t.Cleanup(fakeVault.Close)
+
+	// The runner captures os.Stdout when it is created, so swap it before Run.
+	pipeReader, pipeWriter, err := os.Pipe()
+	require.NoError(t, err)
+	originalStdout := os.Stdout
+	os.Stdout = pipeWriter
+	t.Cleanup(func() {
+		os.Stdout = originalStdout
+		if pipeWriter != nil {
+			pipeWriter.Close()
+		}
+		if pipeReader != nil {
+			pipeReader.Close()
+		}
+	})
+
+	capturedCh := make(chan string, 1)
+	go func() {
+		captured, _ := io.ReadAll(pipeReader)
+		capturedCh <- string(captured)
+	}()
+
+	tmpDir := t.TempDir()
+	execServer, err := NewServer(&ServerConfig{
+		Logger: logging.NewVaultLoggerWithWriter(io.Discard, hclog.Trace),
+		AgentConfig: &config.Config{
+			Vault: &config.Vault{
+				Address: fakeVault.URL,
+				// Zero retries makes the runner report the failure immediately.
+				Retry: &config.Retry{NumRetries: 0},
+			},
+			Exec: &config.ExecConfig{
+				RestartOnSecretChanges: "always",
+				Command:                []string{"sleep", "300"},
+				RestartStopSignal:      syscall.SIGTERM,
+				// Keep the child's output out of the captured stdout.
+				ChildProcessStdout: filepath.Join(tmpDir, "stdout.log"),
+				ChildProcessStderr: filepath.Join(tmpDir, "stderr.log"),
+			},
+			EnvTemplates: []*ctconfig.TemplateConfig{{
+				Contents:                 pointerutil.StringPtr(`{{ with secret "kv/my-app/creds" }}{{ .Data.data.password }}{{ end }}`),
+				MapToEnvironmentVariable: pointerutil.StringPtr("MY_PASSWORD"),
+			}},
+		},
+		LogLevel:  hclog.Trace,
+		LogWriter: io.Discard,
+	})
+	require.NoError(t, err)
+	t.Cleanup(execServer.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	runErrCh := make(chan error, 1)
+	tokenCh := make(chan string, 1)
+	go func() {
+		runErrCh <- execServer.Run(ctx, tokenCh)
+	}()
+	tokenCh <- "my-token"
+
+	// The child only starts after the restarted runner has rendered the
+	// template, so a running child proves the rendering has already happened.
+	require.Eventually(t, func() bool {
+		execServer.childProcessLock.Lock()
+		defer execServer.childProcessLock.Unlock()
+		return execServer.childProcessState == childProcessStateRunning
+	}, 30*time.Second, 100*time.Millisecond)
+	require.GreaterOrEqual(t, credsRequests.Load(), int32(2), "the runner should have been restarted after the failed read")
+
+	cancel()
+	select {
+	case err := <-runErrCh:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("exec server did not stop after the context was cancelled")
+	}
+
+	os.Stdout = originalStdout
+	require.NoError(t, pipeWriter.Close())
+	require.NotContains(t, <-capturedCh, canary)
 }
 
 // findOpenPort generates a random open port, using Go's :0 to find a port,
