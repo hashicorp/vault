@@ -393,6 +393,32 @@ func TestKVHelpers(t *testing.T) {
 		}
 	})
 
+	t.Run("kv v2: read-then-write patch options and removal", func(t *testing.T) {
+		teardownTest, _ := setupKVv2Test(t, client)
+		defer teardownTest(t)
+
+		kv := client.KVv2(v2MountPath)
+		rw := api.WithMergeMethod(api.KVMergeMethodReadWrite)
+
+		second, err := kv.Put(context.Background(), secretPath, map[string]interface{}{"foo": "bar", "dog": "cat"})
+		require.NoError(t, err)
+		current := second.VersionMetadata.Version
+
+		_, err = kv.Patch(context.Background(), secretPath, map[string]interface{}{"foo": "stale"}, rw, api.WithCheckAndSet(current-1))
+		require.ErrorContains(t, err, "check-and-set parameter did not match the current version")
+
+		secret, err := kv.Get(context.Background(), secretPath)
+		require.NoError(t, err)
+		require.Equal(t, map[string]interface{}{"foo": "bar", "dog": "cat"}, secret.Data)
+
+		_, err = kv.Patch(context.Background(), secretPath, map[string]interface{}{"foo": "baz", "dog": nil}, rw, api.WithCheckAndSet(current))
+		require.NoError(t, err)
+
+		secret, err = kv.Get(context.Background(), secretPath)
+		require.NoError(t, err)
+		require.Equal(t, map[string]interface{}{"foo": "baz"}, secret.Data)
+	})
+
 	t.Run("kv v2: patch a secret that does not exist", func(t *testing.T) {
 		for _, method := range [][]api.KVOption{
 			{},

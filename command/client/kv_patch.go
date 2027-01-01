@@ -329,13 +329,22 @@ func (c *KVPatchCommand) readThenWrite(client *api.Client, path string, newData 
 
 	// Copy new data over
 	for k, v := range newData {
+		if v == nil {
+			delete(data, k)
+			continue
+		}
 		data[k] = v
+	}
+
+	cas := meta["version"]
+	if c.flagCAS > 0 {
+		cas = c.flagCAS
 	}
 
 	secret, err = client.Logical().Write(path, map[string]interface{}{
 		"data": data,
 		"options": map[string]interface{}{
-			"cas": meta["version"],
+			"cas": cas,
 		},
 	})
 	if err != nil {
@@ -380,8 +389,11 @@ func (c *KVPatchCommand) mergePatch(client *api.Client, path string, newData map
 		// If it's a 403, that probably means they don't have the patch capability in their policy. Fall back to
 		// the old way of doing it if the user didn't specify a -method. If they did, and it was "patch", then just error.
 		if re, ok := err.(*api.ResponseError); ok && re.StatusCode == 403 && rwFallback {
-			c.UI.Warn(fmt.Sprintf("Data was written to %s but we recommend that you add the \"patch\" capability to your ACL policy in order to use HTTP PATCH in the future.", path))
-			return c.readThenWrite(client, path, newData)
+			secret, code := c.readThenWrite(client, path, newData)
+			if code == 0 {
+				c.UI.Warn(fmt.Sprintf("Data was written to %s but we recommend that you add the \"patch\" capability to your ACL policy in order to use HTTP PATCH in the future.", path))
+			}
+			return secret, code
 		}
 
 		c.UI.Error(fmt.Sprintf("Error writing data to %s: %s", path, err))

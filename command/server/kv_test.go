@@ -1200,6 +1200,14 @@ func TestKVPatchCommand_RWMethodSucceeds(t *testing.T) {
 			t.Errorf("expected %q to contain %q", combined, str)
 		}
 	}
+
+	args = []string{"-method", "rw", "-remove-data", "bar", "kv/patch/foo"}
+	code, combined = kvPatchWithRetry(t, client, args, nil)
+	require.Equal(t, 0, code, combined)
+
+	secret, err := client.Logical().Read("kv/data/patch/foo")
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"foo": "aaa"}, secret.Data["data"])
 }
 
 func TestKVPatchCommand_CAS(t *testing.T) {
@@ -1242,6 +1250,22 @@ func TestKVPatchCommand_CAS(t *testing.T) {
 			"quux",
 			expectedPatchFields(),
 			0,
+		},
+		{
+			"rw method right version",
+			"foo",
+			[]string{"-method", "rw", "-cas", "1", "kv/foo", "bar=quux"},
+			"quux",
+			expectedPatchFields(),
+			0,
+		},
+		{
+			"rw method wrong version",
+			"foo",
+			[]string{"-method", "rw", "-cas", "2", "kv/foo", "bar=wibble"},
+			"baz",
+			[]string{"check-and-set parameter did not match the current version"},
+			2,
 		},
 	}
 
@@ -1401,6 +1425,12 @@ func TestKVPatchCommand_403Fallback(t *testing.T) {
 			"permission denied",
 			2,
 		},
+		{
+			"unspecified with wrong version",
+			[]string{"-cas", "2", "kv/foo", "bar=quux"},
+			"check-and-set parameter did not match the current version",
+			2,
+		},
 	}
 
 	for _, tc := range cases {
@@ -1445,6 +1475,9 @@ func TestKVPatchCommand_403Fallback(t *testing.T) {
 
 			if !strings.Contains(combined, tc.expected) {
 				t.Errorf("expected %q to contain %q", combined, tc.expected)
+			}
+			if tc.code != 0 && strings.Contains(combined, "Data was written") {
+				t.Errorf("expected %q not to report a write", combined)
 			}
 		})
 	}

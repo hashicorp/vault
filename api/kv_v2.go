@@ -321,7 +321,7 @@ func (kv *KVv2) Patch(ctx context.Context, secretPath string, newData map[string
 	var err error
 	switch patchMethod {
 	case "rw":
-		kvs, err = readThenWrite(ctx, kv.c, kv.mountPath, secretPath, newData)
+		kvs, err = readThenWrite(ctx, kv.c, kv.mountPath, secretPath, newData, opts...)
 	case "patch":
 		kvs, err = mergePatch(ctx, kv.c, kv.mountPath, secretPath, newData, opts...)
 	case "":
@@ -691,7 +691,7 @@ func mergePatch(ctx context.Context, client *Client, mountPath string, secretPat
 				// If it's a 405, that probably means the server is running a pre-1.9
 				// Vault version that doesn't support the HTTP PATCH method.
 				// Fall back to the old way of doing it.
-				return readThenWrite(ctx, client, mountPath, secretPath, newData)
+				return readThenWrite(ctx, client, mountPath, secretPath, newData, opts...)
 			}
 		}
 
@@ -714,7 +714,7 @@ func mergePatch(ctx context.Context, client *Client, mountPath string, secretPat
 	return kvSecret, nil
 }
 
-func readThenWrite(ctx context.Context, client *Client, mountPath string, secretPath string, newData map[string]interface{}) (*KVSecret, error) {
+func readThenWrite(ctx context.Context, client *Client, mountPath string, secretPath string, newData map[string]interface{}, opts ...KVOption) (*KVSecret, error) {
 	// First, read the secret.
 	existingVersion, err := client.KVv2(mountPath).Get(ctx, secretPath)
 	if err != nil {
@@ -734,10 +734,21 @@ func readThenWrite(ctx context.Context, client *Client, mountPath string, secret
 	// Copy new data over with existing data
 	combinedData := existingVersion.Data
 	for k, v := range newData {
+		if v == nil {
+			delete(combinedData, k)
+			continue
+		}
 		combinedData[k] = v
 	}
 
-	updatedSecret, err := client.KVv2(mountPath).Put(ctx, secretPath, combinedData, WithCheckAndSet(existingVersion.VersionMetadata.Version))
+	putOpts := []KVOption{WithCheckAndSet(existingVersion.VersionMetadata.Version)}
+	for _, opt := range opts {
+		if k, _ := opt(); k != KVOptionMethod {
+			putOpts = append(putOpts, opt)
+		}
+	}
+
+	updatedSecret, err := client.KVv2(mountPath).Put(ctx, secretPath, combinedData, putOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("error writing secret to %s: %w", secretPath, err)
 	}

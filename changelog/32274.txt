@@ -1,0 +1,6 @@
+```release-note:bug
+cli: Fix `vault kv patch` ignoring `-cas` and storing null for `-remove-data` when it reads the secret and writes it back.
+```
+```release-note:bug
+api: Fix `KVv2.Patch` ignoring `WithCheckAndSet` and storing null for nil values when it reads the secret and writes it back.
+```
