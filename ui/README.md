@@ -208,10 +208,10 @@ Hello and thank you for contributing to the Vault UI! Below is a list of pattern
 - [routing](docs/routing.md)
 - [capabilities](docs/capabilities.md)
 - [form validations](docs/form-validations.md)
-- [components](docs/components.md)
+- [components](docs/building-components.md)
 - [forms](docs/forms.md)
 - [css](docs/css.md)
-- [ember engines](docs/engines.md)
+- [ember engines](docs/ember-engines.md)
 
 ## Further Reading / Useful Links
 
