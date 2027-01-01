@@ -358,6 +358,7 @@ func (c *Config) ValidateConfig(logger hclog.Logger) error {
 			if c.APIProxy.UseAutoAuthTokenRaw != nil {
 				return fmt.Errorf("use_auto_auth_token defined in both api_proxy and cache config. Please remove this configuration from the cache block")
 			} else {
+				c.APIProxy.UseAutoAuthToken = c.Cache.UseAutoAuthToken
 				c.APIProxy.ForceAutoAuthToken = c.Cache.ForceAutoAuthToken
 			}
 		}
