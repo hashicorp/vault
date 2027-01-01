@@ -1,0 +1,3 @@
+```release-note:bug
+agent: Fix `use_auto_auth_token` in the `cache` block being ignored when an `api_proxy` block is also configured.
+```
