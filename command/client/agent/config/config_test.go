@@ -897,6 +897,11 @@ func TestLoadConfigFile_AgentCache_AutoAuth_Force(t *testing.T) {
 	if diff := deep.Equal(config, expected); diff != nil {
 		t.Fatal(diff)
 	}
+
+	config.APIProxy = &APIProxy{EnforceConsistency: "always"}
+	require.NoError(t, config.ValidateConfig(hclog.NewNullLogger()))
+	require.True(t, config.APIProxy.UseAutoAuthToken)
+	require.True(t, config.APIProxy.ForceAutoAuthToken)
 }
 
 func TestLoadConfigFile_AgentCache_AutoAuth_True(t *testing.T) {
@@ -943,6 +948,11 @@ func TestLoadConfigFile_AgentCache_AutoAuth_True(t *testing.T) {
 	if diff := deep.Equal(config, expected); diff != nil {
 		t.Fatal(diff)
 	}
+
+	config.APIProxy = &APIProxy{EnforceConsistency: "always"}
+	require.NoError(t, config.ValidateConfig(hclog.NewNullLogger()))
+	require.True(t, config.APIProxy.UseAutoAuthToken)
+	require.False(t, config.APIProxy.ForceAutoAuthToken)
 }
 
 func TestLoadConfigFile_Agent_AutoAuth_APIProxyAllConfig(t *testing.T) {
@@ -1040,6 +1050,11 @@ func TestLoadConfigFile_AgentCache_AutoAuth_False(t *testing.T) {
 	if diff := deep.Equal(config, expected); diff != nil {
 		t.Fatal(diff)
 	}
+
+	config.APIProxy = &APIProxy{EnforceConsistency: "always"}
+	require.NoError(t, config.ValidateConfig(hclog.NewNullLogger()))
+	require.False(t, config.APIProxy.UseAutoAuthToken)
+	require.False(t, config.APIProxy.ForceAutoAuthToken)
 }
 
 func TestLoadConfigFile_AgentCache_Persist(t *testing.T) {
