@@ -471,8 +471,17 @@ func (c *Config) ReadEnvironment() error {
 		if err != nil {
 			return fmt.Errorf("could not parse %s", EnvVaultDisableRedirects)
 		}
+	}
 
-		c.DisableRedirects = envVaultDisableRedirects
+	// Validate the proxy address before updating any configuration value, so a
+	// failed ReadEnvironment leaves the Config untouched.
+	var proxyURL *url.URL
+	if envVaultProxy != "" {
+		u, err := url.Parse(envVaultProxy)
+		if err != nil {
+			return err
+		}
+		proxyURL = u
 	}
 
 	// Configure the HTTP clients TLS configuration.
@@ -489,12 +498,13 @@ func (c *Config) ReadEnvironment() error {
 	c.modifyLock.Lock()
 	defer c.modifyLock.Unlock()
 
-	c.SRVLookup = envSRVLookup
-	c.Limiter = limit
-
 	if err := c.configureTLS(t); err != nil {
 		return err
 	}
+
+	c.SRVLookup = envSRVLookup
+	c.Limiter = limit
+	c.DisableRedirects = envVaultDisableRedirects
 
 	if envAddress != "" {
 		c.Address = envAddress
@@ -512,14 +522,9 @@ func (c *Config) ReadEnvironment() error {
 		c.Timeout = envClientTimeout
 	}
 
-	if envVaultProxy != "" {
-		u, err := url.Parse(envVaultProxy)
-		if err != nil {
-			return err
-		}
-
+	if proxyURL != nil {
 		transport := c.HttpClient.Transport.(*http.Transport)
-		transport.Proxy = http.ProxyURL(u)
+		transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
 	return nil

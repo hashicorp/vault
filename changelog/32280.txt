@@ -1,0 +1,3 @@
+```release-note:bug
+api: avoid partial Config updates when ReadEnvironment returns an error
+```
