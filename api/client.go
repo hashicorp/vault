@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -1458,6 +1459,10 @@ func (c *Client) rawRequestWithContext(ctx context.Context, r *Request) (*Respon
 	if err := validateToken(token); err != nil {
 		return nil, err
 	}
+
+	// toRetryableHTTP may replace r.Body with a copy that can be sent again after a
+	// redirect. Give the caller's Request its own reader back when we are done.
+	defer func(body io.Reader) { r.Body = body }(r.Body)
 
 	redirectCount := 0
 START:
