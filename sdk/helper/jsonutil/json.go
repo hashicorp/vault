@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/hashicorp/errwrap"
 	"github.com/hashicorp/vault/sdk/helper/compressutil"
@@ -414,7 +415,14 @@ func scanString(r *bufio.Reader, limit int) (string, error) {
 
 	var builder strings.Builder
 	contentByteCount := 0
-	var lastRune rune = -1 // Track the last rune for surrogate pair validation.
+	var pendingHighSurrogate rune = -1 // Track an unpaired high surrogate awaiting its low surrogate.
+
+	flushPendingHighSurrogate := func() {
+		if pendingHighSurrogate != -1 {
+			builder.WriteRune(unicode.ReplacementChar)
+			pendingHighSurrogate = -1
+		}
+	}
 
 	for {
 		b, err := r.ReadByte()
@@ -427,14 +435,13 @@ func scanString(r *bufio.Reader, limit int) (string, error) {
 
 		if b == '"' {
 			// Before successfully returning, ensure we didn't end on an unpaired high surrogate.
-			if lastRune >= 0xD800 && lastRune <= 0xDBFF {
+			if pendingHighSurrogate != -1 {
 				return "", fmt.Errorf("malformed JSON, unterminated surrogate pair in string")
 			}
 			return builder.String(), nil
 		}
 
 		contentByteCount++
-		lastRune = -1 // Reset unless we parse a new rune.
 
 		if b == '\\' {
 			escaped, err := r.ReadByte()
@@ -442,6 +449,10 @@ func scanString(r *bufio.Reader, limit int) (string, error) {
 				return "", fmt.Errorf("malformed JSON, unterminated escape sequence in string")
 			}
 			contentByteCount++
+
+			if escaped != 'u' {
+				flushPendingHighSurrogate()
+			}
 
 			switch escaped {
 			case '"', '\\', '/':
@@ -475,13 +486,30 @@ func scanString(r *bufio.Reader, limit int) (string, error) {
 					return "", fmt.Errorf("invalid unicode escape sequence: value out of range")
 				}
 
-				r := rune(code)
-				builder.WriteRune(r)
-				lastRune = r
+				rn := rune(code)
+				if pendingHighSurrogate != -1 {
+					if rn >= 0xDC00 && rn <= 0xDFFF {
+						builder.WriteRune(utf16.DecodeRune(pendingHighSurrogate, rn))
+						pendingHighSurrogate = -1
+					} else {
+						builder.WriteRune(unicode.ReplacementChar)
+						if rn >= 0xD800 && rn <= 0xDBFF {
+							pendingHighSurrogate = rn
+						} else {
+							builder.WriteRune(rn)
+							pendingHighSurrogate = -1
+						}
+					}
+				} else if rn >= 0xD800 && rn <= 0xDBFF {
+					pendingHighSurrogate = rn
+				} else {
+					builder.WriteRune(rn)
+				}
 			default:
 				return "", fmt.Errorf("invalid character '%c' in string escape code", escaped)
 			}
 		} else {
+			flushPendingHighSurrogate()
 			builder.WriteByte(b)
 		}
 

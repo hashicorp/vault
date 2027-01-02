@@ -796,3 +796,35 @@ func generateArrayElements(count int) string {
 	}
 	return sb.String()
 }
+
+func TestVerifyMaxDepthStreaming_SurrogatePairKeys(t *testing.T) {
+	limits := JSONLimits{
+		MaxDepth:             10,
+		MaxTokens:            100,
+		MaxStringValueLength: 100,
+		MaxObjectEntryCount:  10,
+		MaxArrayElementCount: 10,
+	}
+
+	// Distinct non-BMP keys encoded as UTF-16 surrogate pairs (U+1F600 vs U+1F601).
+	input := `{"\uD83D\uDE00": 1, "\uD83D\uDE01": 2}`
+	depth, err := VerifyMaxDepthStreaming(strings.NewReader(input), limits, nil)
+	if err != nil {
+		t.Fatalf("expected distinct surrogate-pair keys to be accepted, got error: %v", err)
+	}
+	if depth != 1 {
+		t.Fatalf("expected depth 1, got %d", depth)
+	}
+
+	// Identical non-BMP keys (escaped surrogate pair vs literal UTF-8) must still be detected as duplicates.
+	dupInput := `{"\uD83D\uDE00": 1, "😀": 2}`
+	if _, err := VerifyMaxDepthStreaming(strings.NewReader(dupInput), limits, nil); err == nil {
+		t.Fatalf("expected duplicate surrogate-pair key to be rejected, got nil")
+	}
+
+	// Unterminated high surrogate at end of string must still fail.
+	unterminated := `{"\uD83D": 1}`
+	if _, err := VerifyMaxDepthStreaming(strings.NewReader(unterminated), limits, nil); err == nil {
+		t.Fatalf("expected unterminated high surrogate to be rejected, got nil")
+	}
+}
