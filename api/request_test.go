@@ -22,6 +22,19 @@ func TestRequestSetJSONBody(t *testing.T) {
 	}
 }
 
+func TestRequestResetJSONBodyPreservesRawBody(t *testing.T) {
+	raw := []byte(`{"secret":"top-secret-value"}`)
+	r := Request{BodyBytes: raw}
+
+	if err := r.ResetJSONBody(); err != nil {
+		t.Fatalf("err: %s", err)
+	}
+
+	if string(r.BodyBytes) != string(raw) {
+		t.Fatalf("bad: actual %q, expected %q", r.BodyBytes, raw)
+	}
+}
+
 func TestRequestResetJSONBody(t *testing.T) {
 	var r Request
 	raw := map[string]interface{}{"foo": "bar"}
