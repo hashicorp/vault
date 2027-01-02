@@ -57,7 +57,9 @@ func (r *Request) SetJSONBody(val interface{}) error {
 
 // ResetJSONBody is used to reset the body for a redirect
 func (r *Request) ResetJSONBody() error {
-	if r.BodyBytes == nil {
+	// A raw body (for example from WriteRaw or WriteBytes) has no associated
+	// Obj. Marshaling the nil Obj would replace the caller's bytes with "null".
+	if r.BodyBytes == nil || r.Obj == nil {
 		return nil
 	}
 	return r.SetJSONBody(r.Obj)
