@@ -1544,6 +1544,7 @@ START:
 
 		// Update the request
 		r.URL = respLoc
+		r.Host = respLoc.Host
 
 		// Reset the request body if any
 		if err := r.ResetJSONBody(); err != nil {
