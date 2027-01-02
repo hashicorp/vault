@@ -1545,6 +1545,16 @@ START:
 		// Update the request
 		r.URL = respLoc
 
+		// Preserve non-seekable request body bytes captured by retryablehttp
+		if r.Body != nil && r.BodyBytes == nil {
+			b, err := req.BodyBytes()
+			if err != nil {
+				return result, err
+			}
+			r.BodyBytes = b
+			r.Body = nil
+		}
+
 		// Reset the request body if any
 		if err := r.ResetJSONBody(); err != nil {
 			return result, err
