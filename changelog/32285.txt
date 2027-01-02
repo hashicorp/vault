@@ -1,0 +1,3 @@
+```release-note:bug
+api: Fix RaftLoadLocalSnapshot and RawRequest sending an empty body after a redirect when given a non-seekable reader.
+```

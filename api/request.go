@@ -108,6 +108,22 @@ func (r *Request) toRetryableHTTP() (*retryablehttp.Request, error) {
 		body = r.BodyBytes
 
 	default:
+		switch r.Body.(type) {
+		case *bytes.Buffer, io.ReadSeeker:
+			// retryablehttp can read these again from the start
+		default:
+			// retryablehttp would read this into memory, but only for the request
+			// it returns. Do it here instead, so that the body can also be sent
+			// again after a redirect.
+			buf, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			r.Body = http.NoBody
+			if len(buf) > 0 {
+				r.Body = bytes.NewReader(buf)
+			}
+		}
 		body = r.Body
 	}
 
